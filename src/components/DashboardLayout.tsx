@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { LucideIcon } from 'lucide-react';
-import { Menu, Mic, MicOff, LogOut, Radio, Bell, CheckCheck, Trash2 } from 'lucide-react';
+import { Menu, Mic, MicOff, LogOut, Radio, Bell, CheckCheck, Trash2, Globe2 } from 'lucide-react';
 import type { AppUser } from '@/lib/types';
 import { speechSupported } from '@/lib/useVoice';
 import { timeAgo } from '@/lib/activity';
+import { LANGUAGE_OPTIONS } from '@/lib/i18n';
+import { useLanguage } from '@/lib/languageStore';
 import type { NotificationApi, NotificationTone } from '@/lib/notifications';
 
 export interface NavItem<T extends string = string> {
@@ -15,10 +17,17 @@ export interface NavItem<T extends string = string> {
 }
 
 const toneDot: Record<NotificationTone, string> = {
-  info: 'bg-sky-400',
+  info: 'bg-cyan-400',
   success: 'bg-emerald-400',
   warning: 'bg-amber-400',
-  danger: 'bg-red-500',
+  danger: 'bg-rose-500',
+};
+
+const roleBadgeGradient: Record<AppUser['role'], string> = {
+  admin: 'from-rose-500 to-indigo-600',
+  user: 'from-emerald-500 to-cyan-600',
+  parent: 'from-violet-500 to-amber-500',
+  child: 'from-cyan-500 to-sky-600',
 };
 
 export function DashboardLayout<T extends string = string>({
@@ -44,6 +53,7 @@ export function DashboardLayout<T extends string = string>({
   const [notifOpen, setNotifOpen] = useState(false);
   const notifRef = useRef<HTMLDivElement | null>(null);
   const voiceAvailable = speechSupported();
+  const { language, setLanguage, copy } = useLanguage();
 
   useEffect(() => {
     if (!notifOpen) return;
@@ -57,7 +67,7 @@ export function DashboardLayout<T extends string = string>({
   }, [notifOpen]);
 
   const nav = (
-    <nav className="flex flex-col gap-1 p-3">
+    <nav className="flex flex-col gap-1.5 p-3">
       {navItems.map((item) => {
         const Icon = item.icon;
         const active = activeId === item.id;
@@ -68,18 +78,18 @@ export function DashboardLayout<T extends string = string>({
               onNavigate(item.id);
               setSidebarOpen(false);
             }}
-            className={`flex items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-sm font-medium transition-all duration-200 ${
+            className={`flex items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-all duration-200 ${
               active
-                ? 'bg-sky-600/20 text-sky-300 border border-sky-500/40'
-                : 'text-slate-400 hover:text-slate-100 hover:bg-navy-800 border border-transparent'
+                ? 'bg-gradient-to-r from-cyan-500/20 to-indigo-500/20 text-white border border-cyan-400/40 shadow-sm shadow-cyan-950/30'
+                : 'text-slate-400 hover:text-slate-100 hover:bg-white/5 border border-transparent'
             }`}
           >
             <span className="flex items-center gap-3 min-w-0">
-              <Icon size={18} className={active ? 'text-sky-400 shrink-0' : 'shrink-0'} />
+              <Icon size={18} className={active ? 'text-cyan-400 shrink-0' : 'shrink-0'} />
               <span className="truncate">{item.label}</span>
             </span>
             {typeof item.badge === 'number' && item.badge > 0 && (
-              <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-red-500/20 border border-red-500/40 text-red-300 text-[11px] font-semibold">
+              <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-rose-500/20 border border-rose-400/40 text-rose-300 text-[11px] font-semibold">
                 {item.badge > 99 ? '99+' : item.badge}
               </span>
             )}
@@ -90,9 +100,9 @@ export function DashboardLayout<T extends string = string>({
   );
 
   return (
-    <div className="min-h-screen bg-navy-950">
-      {/* Top bar */}
-      <header className="fixed top-0 inset-x-0 z-40 h-16 bg-navy-900/90 backdrop-blur border-b border-navy-700/60 flex items-center justify-between px-4 lg:px-6">
+    <div className="min-h-screen">
+      {/* Top command bar */}
+      <header className="fixed top-0 inset-x-0 z-40 h-16 bg-slate-950/80 backdrop-blur-xl border-b border-white/10 flex items-center justify-between px-4 lg:px-6">
         <div className="flex items-center gap-3">
           <button
             className="lg:hidden p-2 text-slate-300 hover:text-white"
@@ -102,15 +112,37 @@ export function DashboardLayout<T extends string = string>({
             <Menu size={22} />
           </button>
           <div className="flex items-center gap-2.5">
-            <div className="p-1.5 rounded-lg bg-sky-600/20 border border-sky-500/40">
-              <Radio size={18} className="text-sky-400" />
+            <div className="p-1.5 rounded-xl bg-gradient-to-br from-cyan-500 to-indigo-600 text-white shadow-md shadow-cyan-950/50">
+              <Radio size={17} />
             </div>
-            <span className="font-display font-bold text-lg tracking-tight text-white">VOXACT</span>
+            <span className="font-display font-extrabold text-lg tracking-tight text-white">
+              VOX<span className="text-cyan-400">ACT</span>
+            </span>
           </div>
         </div>
-        <div className="flex items-center gap-3">
+
+        <div className="flex items-center gap-2.5 sm:gap-3">
+          {/* Language switcher */}
+          <div className="hidden md:flex items-center gap-1 rounded-full bg-slate-900/90 border border-white/10 p-0.5">
+            <Globe2 size={13} className="text-cyan-400 ml-2 mr-0.5" />
+            {LANGUAGE_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setLanguage(opt.id)}
+                className={`px-2.5 py-1 rounded-full text-[11px] font-medium transition-all ${
+                  language === opt.id
+                    ? 'bg-gradient-to-r from-cyan-500 to-indigo-600 text-white'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
           <div
-            className="hidden sm:flex items-center gap-2 text-xs"
+            className="hidden sm:flex items-center gap-2 text-xs px-2.5 py-1 rounded-full bg-slate-900/80 border border-white/10"
             title={
               voiceListening
                 ? 'Microphone is actively listening'
@@ -121,19 +153,19 @@ export function DashboardLayout<T extends string = string>({
           >
             {voiceListening ? (
               <>
-                <span className="w-2 h-2 rounded-full bg-red-500 animate-ping" />
-                <Mic size={14} className="text-red-400" />
-                <span className="text-red-300 font-medium">Listening</span>
+                <span className="w-2 h-2 rounded-full bg-rose-500 animate-ping" />
+                <Mic size={13} className="text-rose-400" />
+                <span className="text-rose-300 font-medium">{copy.voiceListening}</span>
               </>
             ) : voiceAvailable ? (
               <>
-                <Mic size={14} className="text-emerald-400" />
-                <span className="text-emerald-400">Voice ready</span>
+                <Mic size={13} className="text-emerald-400" />
+                <span className="text-emerald-400">{copy.voiceReady}</span>
               </>
             ) : (
               <>
-                <MicOff size={14} className="text-slate-500" />
-                <span className="text-slate-500">Voice unavailable</span>
+                <MicOff size={13} className="text-slate-500" />
+                <span className="text-slate-500">{copy.voiceUnavailable}</span>
               </>
             )}
           </div>
@@ -142,25 +174,25 @@ export function DashboardLayout<T extends string = string>({
             <div className="relative" ref={notifRef}>
               <button
                 onClick={() => setNotifOpen((v) => !v)}
-                className="relative p-2 rounded-lg text-slate-400 hover:text-white hover:bg-navy-800 transition-colors"
+                className="relative p-2 rounded-xl text-slate-400 hover:text-white hover:bg-white/5 transition-colors"
                 aria-label="Notifications"
                 title="Notifications"
               >
                 <Bell size={18} />
                 {notifications.unreadCount > 0 && (
-                  <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center">
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center">
                     {notifications.unreadCount > 9 ? '9+' : notifications.unreadCount}
                   </span>
                 )}
               </button>
 
               {notifOpen && (
-                <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl bg-navy-900 border border-navy-700 shadow-2xl shadow-black/60 overflow-hidden z-50 animate-fade-up">
-                  <div className="flex items-center justify-between px-4 py-3 border-b border-navy-700/70">
+                <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl bg-slate-900/95 backdrop-blur-xl border border-white/15 shadow-2xl shadow-black/70 overflow-hidden z-50 animate-fade-up">
+                  <div className="flex items-center justify-between px-4 py-3 border-b border-white/10">
                     <span className="font-display text-sm font-semibold text-white">
                       Notifications
                       {notifications.unreadCount > 0 && (
-                        <span className="ml-2 text-xs font-normal text-sky-400">
+                        <span className="ml-2 text-xs font-normal text-cyan-400">
                           {notifications.unreadCount} unread
                         </span>
                       )}
@@ -169,8 +201,7 @@ export function DashboardLayout<T extends string = string>({
                       {notifications.unreadCount > 0 && (
                         <button
                           onClick={notifications.markAllRead}
-                          className="text-xs text-sky-400 hover:text-sky-300 flex items-center gap-1"
-                          title="Mark all as read"
+                          className="text-xs text-cyan-400 hover:text-cyan-300 flex items-center gap-1"
                         >
                           <CheckCheck size={13} /> Read all
                         </button>
@@ -179,7 +210,6 @@ export function DashboardLayout<T extends string = string>({
                         <button
                           onClick={notifications.clearAll}
                           className="text-xs text-slate-500 hover:text-slate-300 p-1"
-                          title="Clear notifications"
                           aria-label="Clear notifications"
                         >
                           <Trash2 size={13} />
@@ -187,7 +217,7 @@ export function DashboardLayout<T extends string = string>({
                       )}
                     </div>
                   </div>
-                  <div className="max-h-80 overflow-y-auto divide-y divide-navy-800">
+                  <div className="max-h-80 overflow-y-auto divide-y divide-white/5">
                     {notifications.items.length === 0 ? (
                       <p className="text-xs text-slate-500 text-center py-8 px-4">
                         No notifications yet. Live updates will appear here.
@@ -203,8 +233,8 @@ export function DashboardLayout<T extends string = string>({
                             }
                             setNotifOpen(false);
                           }}
-                          className={`w-full text-left px-4 py-3 flex items-start gap-3 hover:bg-navy-800/70 transition-colors ${
-                            n.read ? 'opacity-65' : 'bg-navy-800/30'
+                          className={`w-full text-left px-4 py-3 flex items-start gap-3 hover:bg-white/5 transition-colors ${
+                            n.read ? 'opacity-60' : 'bg-cyan-500/5'
                           }`}
                         >
                           <span className={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${toneDot[n.tone]}`} />
@@ -215,7 +245,7 @@ export function DashboardLayout<T extends string = string>({
                             )}
                             <p className="text-[11px] text-slate-600 mt-1">{timeAgo(n.createdAt)}</p>
                           </div>
-                          {!n.read && <span className="w-1.5 h-1.5 rounded-full bg-sky-400 mt-2 shrink-0" />}
+                          {!n.read && <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 mt-2 shrink-0" />}
                         </button>
                       ))
                     )}
@@ -225,18 +255,19 @@ export function DashboardLayout<T extends string = string>({
             </div>
           )}
 
-          <div className="flex items-center gap-2 bg-navy-800 border border-navy-600 rounded-full pl-1 pr-3 py-1">
-            <div className="w-7 h-7 rounded-full bg-sky-600 flex items-center justify-center text-xs font-bold text-white">
+          <div className="flex items-center gap-2 bg-slate-900/90 border border-white/10 rounded-full pl-1 pr-3 py-1">
+            <div className={`w-7 h-7 rounded-full bg-gradient-to-br ${roleBadgeGradient[user.role]} flex items-center justify-center text-xs font-bold text-white`}>
               {user.name.charAt(0)}
             </div>
             <div className="leading-tight">
               <p className="text-xs font-semibold text-white">{user.name}</p>
-              <p className="text-[10px] uppercase tracking-wide text-sky-400">{user.role}</p>
+              <p className="text-[10px] uppercase tracking-wider text-cyan-400 font-semibold">{user.role}</p>
             </div>
           </div>
+
           <button
             onClick={onSignOut}
-            className="p-2 text-slate-400 hover:text-white transition-colors"
+            className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-white/5 transition-colors"
             title="Sign out"
             aria-label="Sign out"
           >
@@ -245,20 +276,34 @@ export function DashboardLayout<T extends string = string>({
         </div>
       </header>
 
-      {/* Sidebar */}
+      {/* Glass Sidebar */}
       <aside
-        className={`fixed z-30 top-16 bottom-0 left-0 w-60 bg-navy-900 border-r border-navy-700/60 transition-transform duration-300 lg:translate-x-0 ${
+        className={`fixed z-30 top-16 bottom-0 left-0 w-64 bg-slate-950/75 backdrop-blur-xl border-r border-white/10 transition-transform duration-300 lg:translate-x-0 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
+        <div className="p-3 md:hidden border-b border-white/10 flex gap-1">
+          {LANGUAGE_OPTIONS.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => setLanguage(opt.id)}
+              className={`flex-1 py-1.5 rounded-lg text-xs font-medium ${
+                language === opt.id ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-400/40' : 'text-slate-400'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
         {nav}
       </aside>
       {sidebarOpen && (
-        <div className="fixed inset-0 z-20 bg-black/50 lg:hidden" onClick={() => setSidebarOpen(false)} />
+        <div className="fixed inset-0 z-20 bg-black/60 lg:hidden" onClick={() => setSidebarOpen(false)} />
       )}
 
       {/* Content */}
-      <main className="pt-16 lg:pl-60">
+      <main className="pt-16 lg:pl-64">
         <div className="p-4 lg:p-8 max-w-6xl mx-auto">{children}</div>
       </main>
     </div>

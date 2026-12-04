@@ -3,6 +3,7 @@ import {
   LayoutDashboard, ClipboardList, Siren, FileWarning, Activity, Loader2,
   Users, ListChecks, Clock, AlertTriangle, Plus, RefreshCw, CheckCircle2, Eye,
   Search, RotateCcw, Accessibility, Layers, Mic, MicOff, Send, Volume2, VolumeX,
+  ArrowRight, ArrowLeft, XSquare, Sun, Moon, Volume1, FolderPlus, BellRing,
 } from 'lucide-react';
 import type {
   ActionRequest,
@@ -17,10 +18,12 @@ import type {
   TaskStatus,
 } from '@/lib/types';
 import { supabase } from '@/lib/supabase';
-import { timeAgo } from '@/lib/activity';
+import { logActivity, timeAgo } from '@/lib/activity';
 import { createTask, updateAlertStatus, updateIssueStatus, updateTaskStatus } from '@/lib/actions';
-import { parseAdminVoiceCommand } from '@/lib/commands';
+import { parseAdminVoiceCommand, sanitizeFolderName } from '@/lib/commands';
+import { useLanguage } from '@/lib/languageStore';
 import { playAlertChime, sendAdminWebAction } from '@/lib/remoteBridge';
+import type { AdminWebActionPayload } from '@/lib/remoteBridge';
 import { speakReply, speechSupported, useVoice } from '@/lib/useVoice';
 import { StatCard, SectionCard, EmptyState } from '@/components/Cards';
 import { StatusBadge } from '@/components/Badge';
@@ -39,10 +42,12 @@ export function AdminDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
   const [active, setActive] = useState<NavId>('overview');
   const { toasts, toast } = useToasts();
   const notifications = useNotifications();
+  const { speechLang, copy } = useLanguage();
   const initialSeededRef = useRef(false);
   const [voiceListening, setVoiceListening] = useState(false);
   const [audibleAlerts, setAudibleAlerts] = useState(true);
   const [adminVoiceInput, setAdminVoiceInput] = useState('');
+  const [partnerFolderName, setPartnerFolderName] = useState('Admin_Shared');
 
   const [tasks, setTasks] = useState<TaskWithUser[]>([]);
   const [alerts, setAlerts] = useState<EmergencyAlert[]>([]);
@@ -191,6 +196,25 @@ export function AdminDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
     };
   }, [audibleAlerts, loadAll, notifications, toast]);
 
+  const sendPartnerAction = useCallback(
+    async (action: AdminWebActionPayload['action'], folderName?: string, label?: string) => {
+      try {
+        await sendAdminWebAction({
+          action,
+          folderName,
+          adminName: user.name,
+          detail: label ?? action,
+          sentAt: new Date().toISOString(),
+        });
+        await logActivity(user.name, `Partner control: ${action}`, folderName ?? '');
+        toast.push('info', `Sent ${action.replace(/_/g, ' ').toLowerCase()} to user device.`);
+      } catch (err) {
+        toast.push('error', err instanceof Error ? err.message : 'Partner action failed.');
+      }
+    },
+    [toast, user.name],
+  );
+
   const executeAdminVoice = useCallback(
     async (text: string) => {
       const parsed = parseAdminVoiceCommand(text);
@@ -215,22 +239,16 @@ export function AdminDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
           toast.push('success', parsed.reply);
           loadAll();
         } else {
-          await sendAdminWebAction({
-            action: parsed.command.action,
-            adminName: user.name,
-            detail: parsed.label,
-            sentAt: new Date().toISOString(),
-          });
-          toast.push('info', parsed.reply);
+          await sendPartnerAction(parsed.command.action, parsed.command.folderName, parsed.label);
         }
       } catch (err) {
         toast.push('error', err instanceof Error ? err.message : 'Admin voice action failed.');
       }
     },
-    [assignableUsers, loadAll, taskDomain, toast, user],
+    [assignableUsers, loadAll, sendPartnerAction, taskDomain, toast, user],
   );
 
-  const adminVoice = useVoice({ continuous: false, onFinalTranscript: executeAdminVoice });
+  const adminVoice = useVoice({ lang: speechLang, continuous: false, onFinalTranscript: executeAdminVoice });
 
   const stats = useMemo(() => {
     const activeAlerts = alerts.filter((a) => a.status === 'active').length;
@@ -247,15 +265,15 @@ export function AdminDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
 
   const navItems: NavItem<NavId>[] = useMemo(
     () => [
-      { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-      { id: 'tasks', label: 'Tasks', icon: ClipboardList, badge: stats.pendingTasks },
-      { id: 'alerts', label: 'Emergency Alerts', icon: Siren, badge: stats.activeAlerts },
-      { id: 'reports', label: 'Issue Reports', icon: FileWarning, badge: stats.openReports },
-      { id: 'activity', label: 'Recent Activity', icon: Activity },
-      { id: 'accessibility', label: 'Own System Control', icon: Accessibility },
-      { id: 'workflow', label: 'Workflow & Stack', icon: Layers },
+      { id: 'overview', label: copy.overview, icon: LayoutDashboard },
+      { id: 'tasks', label: copy.tasks, icon: ClipboardList, badge: stats.pendingTasks },
+      { id: 'alerts', label: copy.alerts, icon: Siren, badge: stats.activeAlerts },
+      { id: 'reports', label: copy.reports, icon: FileWarning, badge: stats.openReports },
+      { id: 'activity', label: copy.activity, icon: Activity },
+      { id: 'accessibility', label: copy.accessibility, icon: Accessibility },
+      { id: 'workflow', label: copy.workflow, icon: Layers },
     ],
-    [stats.activeAlerts, stats.openReports, stats.pendingTasks],
+    [copy, stats.activeAlerts, stats.openReports, stats.pendingTasks],
   );
 
   const filteredTasks = useMemo(() => {
@@ -349,29 +367,23 @@ export function AdminDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
     overview: (
       <div className="space-y-6">
         {latestActiveAlert && (
-          <div className="rounded-2xl border-2 border-red-500/70 bg-red-500/15 p-4 flex flex-wrap items-center justify-between gap-3 animate-fade-up">
+          <div className="rounded-2xl border-2 border-rose-500/70 bg-rose-500/15 p-4 flex flex-wrap items-center justify-between gap-3 animate-fade-up">
             <div className="flex items-start gap-3">
-              <Siren size={22} className="text-red-400 mt-0.5 shrink-0 animate-pulse" />
+              <Siren size={22} className="text-rose-400 mt-0.5 shrink-0 animate-pulse" />
               <div>
                 <p className="text-sm font-bold text-white">
                   Live Alert from {latestActiveAlert.user_name}: {latestActiveAlert.message}
                 </p>
-                <p className="text-xs text-red-200/80 mt-0.5">
+                <p className="text-xs text-rose-200/80 mt-0.5">
                   Location: {latestActiveAlert.location} · {timeAgo(latestActiveAlert.created_at)}
                 </p>
               </div>
             </div>
             <div className="flex items-center gap-2">
-              <button
-                className="btn-secondary !py-1.5 !px-3 text-xs"
-                onClick={() => handleAlertAction(latestActiveAlert, 'acknowledged')}
-              >
+              <button className="btn-secondary !py-1.5 !px-3 text-xs" onClick={() => handleAlertAction(latestActiveAlert, 'acknowledged')}>
                 Acknowledge
               </button>
-              <button
-                className="btn-primary !py-1.5 !px-3 text-xs"
-                onClick={() => handleAlertAction(latestActiveAlert, 'resolved')}
-              >
+              <button className="btn-primary !py-1.5 !px-3 text-xs" onClick={() => handleAlertAction(latestActiveAlert, 'resolved')}>
                 Resolve
               </button>
             </div>
@@ -379,21 +391,21 @@ export function AdminDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
         )}
 
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <StatCard icon={Users} label="Total Users" value={stats.totalUsers} accent="bg-sky-600/20 text-sky-400" hint="Active demo accounts" />
+          <StatCard icon={Users} label="Total Users" value={stats.totalUsers} accent="bg-cyan-500/20 text-cyan-300" hint="Active demo accounts" />
           <StatCard icon={ListChecks} label="Assigned Tasks" value={stats.totalTasks} accent="bg-indigo-500/20 text-indigo-300" hint="All time" />
-          <StatCard icon={Clock} label="Pending Tasks" value={stats.pendingTasks} accent="bg-amber-500/20 text-amber-400" hint="Not yet completed" />
-          <StatCard icon={AlertTriangle} label="Active Alerts" value={stats.activeAlerts} accent="bg-red-500/20 text-red-400" hint="Awaiting response" />
+          <StatCard icon={Clock} label="Pending Tasks" value={stats.pendingTasks} accent="bg-amber-500/20 text-amber-300" hint="Not yet completed" />
+          <StatCard icon={AlertTriangle} label="Active Alerts" value={stats.activeAlerts} accent="bg-rose-500/20 text-rose-300" hint="Awaiting response" />
         </div>
 
-        {/* Admin Voice & Remote Web Command Bar */}
+        {/* Admin Multilingual Voice Dispatch & Partner Device Control */}
         <SectionCard
-          title="Admin Voice Dispatch (To User Web Laptop)"
+          title="Admin Multilingual Voice & Partner Device Control"
           icon={Mic}
           action={
             <button
               type="button"
               onClick={() => setAudibleAlerts((v) => !v)}
-              className="text-xs text-slate-400 hover:text-sky-300 flex items-center gap-1"
+              className="text-xs text-slate-400 hover:text-cyan-300 flex items-center gap-1"
             >
               {audibleAlerts ? <Volume2 size={13} className="text-emerald-400" /> : <VolumeX size={13} />}
               {audibleAlerts ? 'Alert chime on' : 'Alert chime muted'}
@@ -401,9 +413,9 @@ export function AdminDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
           }
         >
           <p className="text-xs text-slate-400 mb-3">
-            Speak or type to assign a task popup on the user&apos;s laptop (web notification only, no OS actions) or switch user web tabs across laptops.
+            Speak in English, Tamil, or Tanglish. Tasks trigger a web-only reminder pop-up on the User laptop; browser/brightness/volume/folder actions execute on the Partner device.
           </p>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-2 mb-4">
             <button
               type="button"
               onClick={adminVoice.listening ? adminVoice.stop : adminVoice.start}
@@ -427,35 +439,65 @@ export function AdminDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
                 className="input-field flex-1"
                 value={adminVoiceInput}
                 onChange={(e) => setAdminVoiceInput(e.target.value)}
-                placeholder='e.g. "Assign task Check patient Ward 2" or "Switch user tab"'
+                placeholder='Try: "Assign task Ward 2 water", "Next tab", "Velicham kootu", "Create folder Ward2"'
               />
               <button type="submit" className="btn-secondary" disabled={!adminVoiceInput.trim()}>
-                <Send size={14} /> Send
+                <Send size={14} /> Run
               </button>
             </form>
           </div>
-          <div className="mt-3 flex flex-wrap gap-2">
-            {['Assign task Check Ward 3 water', 'Switch user tab', 'Previous tab', 'Send reminder'].map((phrase) => (
-              <button
-                key={phrase}
-                type="button"
-                onClick={() => executeAdminVoice(phrase)}
-                className="text-xs bg-navy-800 hover:bg-navy-700 border border-navy-600 rounded-full px-3 py-1 text-slate-300 hover:text-white"
-              >
-                “{phrase}”
-              </button>
-            ))}
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <button type="button" className="btn-secondary !py-2.5 text-xs" onClick={() => sendPartnerAction('NEXT_TAB')}>
+              <ArrowRight size={14} className="text-emerald-400" /> Partner Next Tab
+            </button>
+            <button type="button" className="btn-secondary !py-2.5 text-xs" onClick={() => sendPartnerAction('PREV_TAB')}>
+              <ArrowLeft size={14} className="text-emerald-400" /> Partner Prev Tab
+            </button>
+            <button type="button" className="btn-secondary !py-2.5 text-xs" onClick={() => sendPartnerAction('CLOSE_TAB')}>
+              <XSquare size={14} className="text-rose-400" /> Partner Close Tab
+            </button>
+            <button type="button" className="btn-secondary !py-2.5 text-xs" onClick={() => sendPartnerAction('REMINDER_PING')}>
+              <BellRing size={14} className="text-cyan-400" /> Web Reminder
+            </button>
+            <button type="button" className="btn-secondary !py-2.5 text-xs" onClick={() => sendPartnerAction('BRIGHTNESS_UP')}>
+              <Sun size={14} className="text-amber-400" /> Brightness +10%
+            </button>
+            <button type="button" className="btn-secondary !py-2.5 text-xs" onClick={() => sendPartnerAction('BRIGHTNESS_DOWN')}>
+              <Moon size={14} className="text-amber-300" /> Brightness -10%
+            </button>
+            <button type="button" className="btn-secondary !py-2.5 text-xs" onClick={() => sendPartnerAction('VOLUME_UP')}>
+              <Volume2 size={14} className="text-cyan-400" /> Partner Vol +
+            </button>
+            <button type="button" className="btn-secondary !py-2.5 text-xs" onClick={() => sendPartnerAction('VOLUME_DOWN')}>
+              <Volume1 size={14} className="text-cyan-400" /> Partner Vol -
+            </button>
+          </div>
+          <div className="mt-2.5 flex flex-wrap gap-2">
+            <input
+              className="input-field max-w-xs !py-2 text-xs"
+              value={partnerFolderName}
+              onChange={(e) => setPartnerFolderName(e.target.value)}
+              placeholder="Partner folder name"
+            />
+            <button
+              type="button"
+              className="btn-primary !py-2 text-xs"
+              onClick={() => sendPartnerAction('CREATE_FOLDER', sanitizeFolderName(partnerFolderName))}
+            >
+              <FolderPlus size={14} /> Create Partner Folder
+            </button>
           </div>
         </SectionCard>
 
         <div className="grid lg:grid-cols-2 gap-6">
-          <SectionCard title="Latest Emergency Alerts" icon={Siren} action={<button onClick={() => setActive('alerts')} className="text-xs text-sky-400 hover:text-sky-300">View all</button>}>
+          <SectionCard title="Latest Emergency Alerts" icon={Siren} action={<button onClick={() => setActive('alerts')} className="text-xs text-cyan-400 hover:text-cyan-300">View all</button>}>
             {alerts.length === 0 ? (
               <EmptyState icon={CheckCircle2} text="No alerts — all quiet." />
             ) : (
               <ul className="space-y-3">
                 {alerts.slice(0, 4).map((a) => (
-                  <li key={a.id} className={`rounded-lg border p-3 ${a.status === 'active' ? 'border-red-500/40 bg-red-500/5' : 'border-navy-600 bg-navy-800/50'}`}>
+                  <li key={a.id} className={`rounded-xl border p-3 ${a.status === 'active' ? 'border-rose-500/40 bg-rose-500/10' : 'border-white/10 bg-slate-900/50'}`}>
                     <div className="flex items-center justify-between gap-2 mb-1">
                       <span className="text-sm font-semibold text-white">{a.user_name}</span>
                       <StatusBadge status={a.status} />
@@ -466,13 +508,13 @@ export function AdminDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
               </ul>
             )}
           </SectionCard>
-          <SectionCard title="Open Issue Reports" icon={FileWarning} action={<button onClick={() => setActive('reports')} className="text-xs text-sky-400 hover:text-sky-300">View all</button>}>
+          <SectionCard title="Open Issue Reports" icon={FileWarning} action={<button onClick={() => setActive('reports')} className="text-xs text-cyan-400 hover:text-cyan-300">View all</button>}>
             {reports.length === 0 ? (
               <EmptyState icon={CheckCircle2} text="No issue reports yet." />
             ) : (
               <ul className="space-y-3">
                 {reports.slice(0, 4).map((r) => (
-                  <li key={r.id} className="rounded-lg border border-navy-600 bg-navy-800/50 p-3">
+                  <li key={r.id} className="rounded-xl border border-white/10 bg-slate-900/50 p-3">
                     <div className="flex items-center justify-between gap-2 mb-1">
                       <span className="text-sm font-semibold text-white capitalize">{r.category.replace('_', ' ')}</span>
                       <div className="flex items-center gap-1.5">
@@ -488,14 +530,15 @@ export function AdminDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
             )}
           </SectionCard>
         </div>
-        <SectionCard title="Recent Activity" icon={Activity} action={<button onClick={() => setActive('activity')} className="text-xs text-sky-400 hover:text-sky-300">View all</button>}>
+
+        <SectionCard title="Recent Activity" icon={Activity} action={<button onClick={() => setActive('activity')} className="text-xs text-cyan-400 hover:text-cyan-300">View all</button>}>
           {activity.length === 0 ? (
             <EmptyState icon={Activity} text="No activity yet." />
           ) : (
             <ul className="space-y-2.5">
               {activity.slice(0, 6).map((entry) => (
                 <li key={entry.id} className="flex items-start gap-3 text-sm">
-                  <div className="w-1.5 h-1.5 rounded-full bg-sky-500 mt-1.5 shrink-0" />
+                  <div className="w-1.5 h-1.5 rounded-full bg-cyan-400 mt-1.5 shrink-0" />
                   <div>
                     <p className="text-slate-200"><span className="font-medium text-white">{entry.actor}</span> — {entry.action}</p>
                     {entry.detail && <p className="text-xs text-slate-500">{entry.detail}</p>}
@@ -519,7 +562,7 @@ export function AdminDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
         }
       >
         {showTaskForm && (
-          <form onSubmit={handleCreateTask} className="mb-5 grid sm:grid-cols-2 gap-3 bg-navy-800/60 border border-navy-600 rounded-xl p-4 animate-fade-up">
+          <form onSubmit={handleCreateTask} className="mb-5 grid sm:grid-cols-2 gap-3 bg-slate-900/70 border border-white/10 rounded-xl p-4 animate-fade-up">
             <div className="sm:col-span-2">
               <label className="block text-xs font-medium text-slate-400 mb-1">Task title</label>
               <input className="input-field" value={taskTitle} onChange={(e) => setTaskTitle(e.target.value)} placeholder="e.g. Inspect assembly line 2" required />
@@ -588,7 +631,7 @@ export function AdminDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
         ) : (
           <ul className="space-y-3">
             {filteredTasks.map((task) => (
-              <li key={task.id} className="rounded-xl border border-navy-600 bg-navy-800/50 p-4">
+              <li key={task.id} className="rounded-xl border border-white/10 bg-slate-900/60 p-4">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <p className="text-sm font-semibold text-white">{task.title}</p>
@@ -637,7 +680,7 @@ export function AdminDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
               <option value="acknowledged">Acknowledged</option>
               <option value="resolved">Resolved</option>
             </select>
-            <button onClick={loadAll} className="text-xs text-sky-400 hover:text-sky-300 flex items-center gap-1">
+            <button onClick={loadAll} className="text-xs text-cyan-400 hover:text-cyan-300 flex items-center gap-1">
               <RefreshCw size={12} /> Refresh
             </button>
           </div>
@@ -648,7 +691,7 @@ export function AdminDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
         ) : (
           <ul className="space-y-3">
             {filteredAlerts.map((a) => (
-              <li key={a.id} className={`rounded-xl border p-4 ${a.status === 'active' ? 'border-red-500/50 bg-red-500/10' : 'border-navy-600 bg-navy-800/50'}`}>
+              <li key={a.id} className={`rounded-xl border p-4 ${a.status === 'active' ? 'border-rose-500/50 bg-rose-500/10' : 'border-white/10 bg-slate-900/60'}`}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <p className="text-sm font-semibold text-white">{a.user_name} <span className="font-normal text-slate-400 text-xs">· {timeAgo(a.created_at)}</span></p>
@@ -693,7 +736,7 @@ export function AdminDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
         ) : (
           <ul className="space-y-3">
             {filteredReports.map((r) => (
-              <li key={r.id} className="rounded-xl border border-navy-600 bg-navy-800/50 p-4">
+              <li key={r.id} className="rounded-xl border border-white/10 bg-slate-900/60 p-4">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <div className="flex items-center gap-2 mb-1">
@@ -721,14 +764,14 @@ export function AdminDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
       </SectionCard>
     ),
     activity: (
-      <SectionCard title="Recent Activity" icon={Activity} action={<button onClick={loadAll} className="text-xs text-sky-400 hover:text-sky-300 flex items-center gap-1"><RefreshCw size={12} /> Refresh</button>}>
+      <SectionCard title="Recent Activity" icon={Activity} action={<button onClick={loadAll} className="text-xs text-cyan-400 hover:text-cyan-300 flex items-center gap-1"><RefreshCw size={12} /> Refresh</button>}>
         {activity.length === 0 ? (
           <EmptyState icon={Activity} text="No activity recorded yet." />
         ) : (
           <ul className="space-y-2.5">
             {activity.map((entry) => (
               <li key={entry.id} className="flex items-start gap-3 text-sm">
-                <div className="w-1.5 h-1.5 rounded-full bg-sky-500 mt-1.5 shrink-0" />
+                <div className="w-1.5 h-1.5 rounded-full bg-cyan-400 mt-1.5 shrink-0" />
                 <div>
                   <p className="text-slate-200"><span className="font-medium text-white">{entry.actor}</span> — {entry.action}</p>
                   {entry.detail && <p className="text-xs text-slate-500">{entry.detail}</p>}
@@ -764,7 +807,7 @@ export function AdminDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
     >
       <div className="mb-6">
         <h1 className="font-display text-2xl font-bold text-white">{activeItem?.label}</h1>
-        <p className="text-sm text-slate-400 mt-0.5">Command center — live updates across all domains</p>
+        <p className="text-sm text-slate-400 mt-0.5">{copy.tagline}</p>
       </div>
       {content[active]}
       <ToastStack toasts={toasts} dismiss={toast.dismiss} />

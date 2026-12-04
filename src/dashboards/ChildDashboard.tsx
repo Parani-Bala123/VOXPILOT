@@ -7,7 +7,10 @@ import type { ActionRequest, AppUser, Task, TaskStatus } from '@/lib/types';
 import { supabase } from '@/lib/supabase';
 import { timeAgo } from '@/lib/activity';
 import { createActionRequest, updateTaskStatus } from '@/lib/actions';
+import { useLanguage } from '@/lib/languageStore';
 import {
+  LocalAgentOfflineError,
+  executeLocalAccessibilityAction,
   getOrCreateChildSecurityCode,
   playAlertChime,
   regenerateChildSecurityCode,
@@ -26,7 +29,6 @@ import { AccessibilityControlPanel } from '@/components/AccessibilityControlPane
 import { TaskReminderModal } from '@/components/TaskReminderModal';
 
 type NavId = 'overview' | 'activities' | 'requests' | 'accessibility';
-const TAB_ORDER: NavId[] = ['overview', 'activities', 'requests', 'accessibility'];
 
 const ACTION_OPTIONS: { value: ActionRequest['action']; label: string }[] = [
   { value: 'extra_screen_time', label: 'Extra screen time' },
@@ -39,6 +41,7 @@ export function ChildDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
   const [active, setActive] = useState<NavId>('overview');
   const { toasts, toast } = useToasts();
   const notifications = useNotifications();
+  const { copy } = useLanguage();
   const [voiceListening, setVoiceListening] = useState(false);
 
   const [securityCode, setSecurityCode] = useState(() => getOrCreateChildSecurityCode(user.id));
@@ -108,7 +111,7 @@ export function ChildDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
     };
   }, [loadAll, notifications, toast, user.id]);
 
-  // Listen for Parent security-code verification & paired remote commands across laptops
+  // Listen for Parent security-code verification & execute real OS/browser partner controls
   useEffect(() => {
     return subscribeRemoteBridge({
       onPairVerify: (req) => ({
@@ -118,7 +121,7 @@ export function ChildDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
         childId: user.id,
         childName: user.name,
       }),
-      onParentCommand: (payload) => {
+      onParentCommand: async (payload) => {
         if (payload.securityCode !== securityCode) return;
 
         if (payload.action === 'CLOSE_GAME_APP') {
@@ -138,22 +141,22 @@ export function ChildDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
             tone: 'warning',
             targetTab: 'overview',
           });
-        } else if (payload.action === 'CLOSE_TAB') {
-          setGameOpen(false);
-          setReminderTask(null);
-          if (gamePopupRef.current && !gamePopupRef.current.closed) {
-            gamePopupRef.current.close();
+          return;
+        }
+
+        // Real Windows browser tab, brightness, volume, and folder actions via local_assistant.py
+        try {
+          const result = await executeLocalAccessibilityAction(payload.action, payload.folderName);
+          const notice = `${payload.parentName}: ${result.message}`;
+          setLastParentNotice(notice);
+          playAlertChime('action');
+          toast.push('info', notice);
+        } catch (err) {
+          if (err instanceof LocalAgentOfflineError) {
+            toast.push('warning', `Parent sent ${payload.action} — run "python python-agent\\local_assistant.py" on this device for browser tab, brightness & folder control.`);
+          } else {
+            toast.push('error', err instanceof Error ? err.message : `Could not execute ${payload.action}`);
           }
-          setActive('overview');
-          toast.push('info', `${payload.parentName} closed the active tab.`);
-        } else if (payload.action === 'NEXT_TAB') {
-          setActive((prev) => TAB_ORDER[(TAB_ORDER.indexOf(prev) + 1) % TAB_ORDER.length]);
-          playAlertChime('action');
-          toast.push('info', `${payload.parentName} switched to the next tab.`);
-        } else if (payload.action === 'PREV_TAB') {
-          setActive((prev) => TAB_ORDER[(TAB_ORDER.indexOf(prev) - 1 + TAB_ORDER.length) % TAB_ORDER.length]);
-          playAlertChime('action');
-          toast.push('info', `${payload.parentName} switched to the previous tab.`);
         }
       },
     });
@@ -163,7 +166,7 @@ export function ChildDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
     const popup = window.open('', 'voxact-child-game', 'width=460,height=420');
     if (popup) {
       popup.document.write(
-        '<html><body style="font-family:sans-serif;background:#0b1220;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;margin:0"><h2>VOXACT Child Demo Game</h2><p style="color:#94a3b8">Parent can close this tab remotely by voice using the Security Code.</p></body></html>',
+        '<html><body style="font-family:sans-serif;background:#050814;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;margin:0"><h2>VOXACT Child Demo Game</h2><p style="color:#94a3b8">Parent can close this tab remotely by voice using the Security Code.</p></body></html>',
       );
       popup.document.close();
       gamePopupRef.current = popup;
@@ -219,22 +222,22 @@ export function ChildDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
 
   const navItems: NavItem<NavId>[] = useMemo(
     () => [
-      { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-      { id: 'activities', label: 'My Activities', icon: ClipboardList, badge: pendingActivities },
-      { id: 'requests', label: 'Ask Permission', icon: Send, badge: pending },
-      { id: 'accessibility', label: 'Own System Control', icon: Accessibility },
+      { id: 'overview', label: copy.overview, icon: LayoutDashboard },
+      { id: 'activities', label: copy.activities, icon: ClipboardList, badge: pendingActivities },
+      { id: 'requests', label: copy.requests, icon: Send, badge: pending },
+      { id: 'accessibility', label: copy.accessibility, icon: Accessibility },
     ],
-    [pending, pendingActivities],
+    [copy, pending, pendingActivities],
   );
 
   const content = {
     overview: (
       <div className="space-y-6">
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <StatCard icon={ClipboardList} label="Activities" value={tasks.length} accent="bg-sky-600/20 text-sky-400" />
-          <StatCard icon={Clock} label="Waiting" value={pending} accent="bg-amber-500/20 text-amber-400" hint="Parent deciding" />
-          <StatCard icon={CheckCircle2} label="Approved" value={requests.filter((r) => r.status === 'approved').length} accent="bg-emerald-500/20 text-emerald-400" />
-          <StatCard icon={XCircle} label="Denied" value={requests.filter((r) => r.status === 'denied').length} accent="bg-red-500/20 text-red-400" />
+          <StatCard icon={ClipboardList} label="Activities" value={tasks.length} accent="bg-cyan-500/20 text-cyan-300" />
+          <StatCard icon={Clock} label="Waiting" value={pending} accent="bg-amber-500/20 text-amber-300" hint="Parent deciding" />
+          <StatCard icon={CheckCircle2} label="Approved" value={requests.filter((r) => r.status === 'approved').length} accent="bg-emerald-500/20 text-emerald-300" />
+          <StatCard icon={XCircle} label="Denied" value={requests.filter((r) => r.status === 'denied').length} accent="bg-rose-500/20 text-rose-300" />
         </div>
 
         {/* Login Security Code for Parent Pairing */}
@@ -245,28 +248,28 @@ export function ChildDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
             <button
               type="button"
               onClick={() => setSecurityCode(regenerateChildSecurityCode(user.id))}
-              className="text-xs text-sky-400 hover:text-sky-300 flex items-center gap-1"
+              className="text-xs text-cyan-400 hover:text-cyan-300 flex items-center gap-1"
             >
               <RefreshCw size={12} /> New code
             </button>
           }
         >
-          <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-sky-500/30 bg-sky-500/10 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-cyan-500/30 bg-cyan-500/10 p-4">
             <div>
               <p className="text-xs text-slate-300">
-                Generated once for this login session. Share this code with your Parent so they can pair and manage game/tab controls transparently:
+                Generated once for this login session. Share this code with your Parent so they can pair and manage browser tabs, brightness, volume, folders, and gaming sessions:
               </p>
               {lastParentNotice && (
                 <p className="text-xs text-amber-300 mt-2 font-medium">{lastParentNotice}</p>
               )}
             </div>
-            <div className="px-5 py-2.5 rounded-xl bg-navy-950 border border-sky-500/50 font-mono text-2xl font-bold tracking-[0.25em] text-sky-300">
+            <div className="px-5 py-2.5 rounded-xl bg-slate-950 border border-cyan-400/50 font-mono text-2xl font-bold tracking-[0.25em] text-cyan-300">
               {securityCode}
             </div>
           </div>
         </SectionCard>
 
-        {/* Child Study & Game Zone (demonstrates Parent "Close game" voice command across 2 laptops) */}
+        {/* Child Game & App Zone */}
         <SectionCard
           title="Child Game & App Zone"
           icon={Gamepad2}
@@ -298,11 +301,7 @@ export function ChildDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
                 <p className="text-sm font-bold text-white">Space Math Arcade — Running</p>
                 <p className="text-xs text-indigo-200/80 mt-0.5">Score: {gameScore} · Parent can close this session remotely by voice.</p>
               </div>
-              <button
-                type="button"
-                className="btn-primary !py-2 text-xs"
-                onClick={() => setGameScore((s) => s + 10)}
-              >
+              <button type="button" className="btn-primary !py-2 text-xs" onClick={() => setGameScore((s) => s + 10)}>
                 Play (+10 pts)
               </button>
             </div>
@@ -318,7 +317,7 @@ export function ChildDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
           />
         ) : (
           <SectionCard title="Safe Voice Control" icon={Lock}>
-            <div className="rounded-xl border border-navy-600 bg-navy-800/50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="rounded-xl border border-white/10 bg-slate-900/60 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
                 <p className="text-sm font-semibold text-white">
                   {volumeRequestPending
@@ -327,7 +326,7 @@ export function ChildDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
                 </p>
                 <p className="text-xs text-slate-400 mt-1 flex items-center gap-1.5">
                   <ShieldCheck size={13} className="text-emerald-400 shrink-0" />
-                  Once your parent approves “Enable voice volume control”, you can use “Volume up” and “Volume down”. No other device actions are allowed.
+                  Once your parent approves “Enable voice volume control”, you can use “Volume up” and “Volume down”.
                 </p>
               </div>
               <button
@@ -336,11 +335,7 @@ export function ChildDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
                 disabled={sending || volumeRequestPending}
                 className="btn-primary shrink-0"
               >
-                {sending ? (
-                  <Loader2 size={15} className="animate-spin" />
-                ) : (
-                  <Send size={15} />
-                )}
+                {sending ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />}
                 {volumeRequestPending ? 'Request Pending' : 'Ask Parent'}
               </button>
             </div>
@@ -357,7 +352,7 @@ export function ChildDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
         ) : (
           <ul className="space-y-3">
             {tasks.map((t) => (
-              <li key={t.id} className="rounded-xl border border-navy-600 bg-navy-800/50 p-4 flex flex-wrap items-start justify-between gap-3">
+              <li key={t.id} className="rounded-xl border border-white/10 bg-slate-900/60 p-4 flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <p className="text-sm font-semibold text-white">{t.title}</p>
                   {t.description && <p className="text-sm text-slate-400 mt-1">{t.description}</p>}
@@ -416,7 +411,7 @@ export function ChildDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
           ) : (
             <ul className="space-y-2.5">
               {requests.map((r) => (
-                <li key={r.id} className="flex items-start justify-between gap-3 rounded-lg border border-navy-600 bg-navy-800/50 p-3">
+                <li key={r.id} className="flex items-start justify-between gap-3 rounded-xl border border-white/10 bg-slate-900/60 p-3">
                   <div>
                     <p className="text-sm text-white">{ACTION_OPTIONS.find((o) => o.value === r.action)?.label ?? r.action}</p>
                     {r.reason && <p className="text-xs text-slate-400 mt-0.5">“{r.reason}”</p>}
@@ -456,7 +451,7 @@ export function ChildDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
     >
       <div className="mb-6">
         <h1 className="font-display text-2xl font-bold text-white">{activeItem?.label}</h1>
-        <p className="text-sm text-slate-400 mt-0.5">Ask, wait, and see the answer — always transparent</p>
+        <p className="text-sm text-slate-400 mt-0.5">{copy.tagline}</p>
       </div>
       {content[active]}
       <TaskReminderModal

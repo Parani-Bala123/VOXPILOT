@@ -7,65 +7,75 @@
     @apply antialiased;
   }
   body {
-    @apply bg-navy-950 text-slate-100 font-sans;
+    background-color: #050814;
+    background-image:
+      radial-gradient(ellipse 80% 50% at 15% -10%, rgba(14, 165, 233, 0.16), transparent),
+      radial-gradient(ellipse 70% 45% at 85% 5%, rgba(139, 92, 246, 0.14), transparent),
+      radial-gradient(ellipse 60% 40% at 50% 100%, rgba(16, 185, 129, 0.08), transparent);
+    background-attachment: fixed;
+    @apply text-slate-100 font-sans;
   }
   ::-webkit-scrollbar {
     width: 8px;
     height: 8px;
   }
   ::-webkit-scrollbar-track {
-    @apply bg-navy-900;
+    background: #070b18;
   }
   ::-webkit-scrollbar-thumb {
-    @apply bg-navy-600 rounded-full;
+    background: #233354;
+    border-radius: 9999px;
   }
 }
 
 @layer utilities {
   .card {
-    @apply bg-navy-900/80 border border-navy-700/60 rounded-2xl shadow-lg shadow-black/20;
+    background: linear-gradient(155deg, rgba(16, 24, 46, 0.88), rgba(10, 16, 32, 0.92));
+    @apply backdrop-blur-xl border border-white/10 rounded-2xl shadow-2xl shadow-black/40;
   }
   .card-hover {
-    @apply transition-all duration-300 hover:border-sky-500/50 hover:shadow-sky-900/20 hover:-translate-y-0.5;
+    @apply transition-all duration-300 hover:border-cyan-400/50 hover:shadow-cyan-950/50 hover:-translate-y-0.5;
   }
   .input-field {
-    @apply w-full bg-navy-800 border border-navy-600 rounded-lg px-3 py-2.5 text-sm text-slate-100
-      placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-500/60
-      focus:border-sky-500 transition-colors;
+    @apply w-full bg-slate-950/70 border border-slate-700/80 rounded-xl px-3.5 py-2.5 text-sm text-slate-100
+      placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-cyan-400/50
+      focus:border-cyan-400 transition-colors;
   }
   .btn-primary {
-    @apply inline-flex items-center justify-center gap-2 bg-sky-600 hover:bg-sky-500 text-white
-      font-semibold rounded-lg px-4 py-2.5 text-sm transition-all duration-200
+    @apply inline-flex items-center justify-center gap-2 bg-gradient-to-r from-cyan-500 to-indigo-600
+      hover:from-cyan-400 hover:to-indigo-500 text-white font-semibold rounded-xl px-4 py-2.5 text-sm
+      shadow-lg shadow-cyan-950/40 transition-all duration-200
       active:scale-[0.98] disabled:opacity-50 disabled:pointer-events-none;
   }
   .btn-secondary {
-    @apply inline-flex items-center justify-center gap-2 bg-navy-700 hover:bg-navy-600 text-slate-100
-      font-medium rounded-lg px-4 py-2.5 text-sm transition-all duration-200
-      active:scale-[0.98] disabled:opacity-50 disabled:pointer-events-none;
+    @apply inline-flex items-center justify-center gap-2 bg-slate-800/80 hover:bg-slate-700/80
+      border border-white/10 text-slate-100 font-medium rounded-xl px-4 py-2.5 text-sm
+      transition-all duration-200 active:scale-[0.98] disabled:opacity-50 disabled:pointer-events-none;
   }
   .btn-danger {
-    @apply inline-flex items-center justify-center gap-2 bg-red-600 hover:bg-red-500 text-white
-      font-semibold rounded-lg px-4 py-2.5 text-sm transition-all duration-200
+    @apply inline-flex items-center justify-center gap-2 bg-gradient-to-r from-rose-600 to-red-600
+      hover:from-rose-500 hover:to-red-500 text-white font-semibold rounded-xl px-4 py-2.5 text-sm
+      shadow-lg shadow-rose-950/50 transition-all duration-200
       active:scale-[0.98] disabled:opacity-50 disabled:pointer-events-none;
   }
 }
 
 @keyframes pulse-ring {
   0% {
-    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.5);
+    box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.55);
   }
   70% {
-    box-shadow: 0 0 0 16px rgba(239, 68, 68, 0);
+    box-shadow: 0 0 0 18px rgba(244, 63, 94, 0);
   }
   100% {
-    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0);
+    box-shadow: 0 0 0 0 rgba(244, 63, 94, 0);
   }
 }
 
 @keyframes fade-up {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(10px);
   }
   to {
     opacity: 1;
@@ -76,7 +86,7 @@
 @keyframes listening-glow {
   0%,
   100% {
-    opacity: 0.4;
+    opacity: 0.45;
   }
   50% {
     opacity: 1;

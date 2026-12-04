@@ -1,18 +1,20 @@
 """
-VOXACT Local Accessibility Assistant (Own-Laptop Control)
-=========================================================
-Runs ONLY on localhost (127.0.0.1:8765) for controlling the user's OWN
-Windows laptop safely — built for differently-abled / accessibility users.
+VOXACT Local Accessibility & Partner Device Assistant
+=====================================================
+Runs ONLY on localhost (127.0.0.1:8765) for executing strictly allowlisted
+Windows OS & browser actions safely on the local machine (for own-laptop
+accessibility OR verified partner-device remote commands).
 
 Pipeline:
   Audio capture -> VAD / Push-to-talk -> STT -> Intent parsing ->
   Safety Validation -> Allowlisted OS Action -> User Feedback
 
 Allowed OS actions (strictly allowlisted, no arbitrary shell commands):
-  - VOLUME_UP / VOLUME_DOWN   (Windows audio scalar +/- 5%)
-  - NEXT_TAB / PREV_TAB       (Ctrl+Tab / Ctrl+Shift+Tab)
-  - CLOSE_TAB                 (Ctrl+W)
-  - CREATE_FOLDER             (Sanitized folder inside Desktop/VOXACT_Folders)
+  - VOLUME_UP / VOLUME_DOWN         (Windows audio scalar +/- 5%)
+  - BRIGHTNESS_UP / BRIGHTNESS_DOWN (Windows WMI brightness +/- 10%)
+  - NEXT_TAB / PREV_TAB             (Ctrl+Tab / Ctrl+Shift+Tab in active browser)
+  - CLOSE_TAB                       (Ctrl+W in active browser)
+  - CREATE_FOLDER                   (Sanitized folder inside Desktop/VOXACT_Folders)
 
 Usage (default HTTP bridge for the web UI):
   python python-agent/local_assistant.py
@@ -28,18 +30,22 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import re
+import subprocess
 import sys
 import time
 
 ALLOWED_ACTIONS = {
     "VOLUME_UP",
     "VOLUME_DOWN",
+    "BRIGHTNESS_UP",
+    "BRIGHTNESS_DOWN",
     "NEXT_TAB",
     "PREV_TAB",
     "CLOSE_TAB",
     "CREATE_FOLDER",
 }
 VOLUME_STEP = 0.05
+BRIGHTNESS_STEP = 10
 
 # Windows SendInput constants (no external keyboard package required)
 INPUT_KEYBOARD = 1
@@ -108,7 +114,9 @@ def send_hotkey(*vk_codes: int) -> None:
     if sent != len(inputs):
         err = ctypes.get_last_error()
         if err == 5:
-            raise RuntimeError("Windows blocked keystroke to an elevated/protected window (focus Edge/Chrome or run local_assistant.py as Admin)")
+            raise RuntimeError(
+                "Windows blocked keystroke to an elevated/protected window (focus Edge/Chrome or run local_assistant.py as Admin)"
+            )
         raise RuntimeError(f"Windows SendInput failed (sent {sent}/{len(inputs)}, win32 error {err})")
 
 
@@ -177,6 +185,49 @@ def get_current_volume() -> int:
         comtypes.CoUninitialize()
 
 
+def get_current_brightness() -> int:
+    """Read internal display brightness (0-100) via Windows WMI."""
+    if sys.platform != "win32":
+        raise RuntimeError("Brightness control requires Windows")
+    proc = subprocess.run(
+        [
+            "powershell",
+            "-NoProfile",
+            "-Command",
+            "(Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightness).CurrentBrightness",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+    if proc.returncode != 0 or not proc.stdout.strip():
+        raise RuntimeError("Monitor brightness WMI interface unavailable on this display")
+    return max(0, min(100, int(proc.stdout.strip().splitlines()[0])))
+
+
+def adjust_brightness(direction: str) -> int:
+    """Adjust internal laptop screen brightness safely between 0 and 100."""
+    current = get_current_brightness()
+    target = min(100, current + BRIGHTNESS_STEP) if direction == "BRIGHTNESS_UP" else max(0, current - BRIGHTNESS_STEP)
+    target_int = int(target)
+    proc = subprocess.run(
+        [
+            "powershell",
+            "-NoProfile",
+            "-Command",
+            f"(Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods).WmiSetBrightness(1, {target_int})",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.strip() or "Could not update monitor brightness")
+    return target_int
+
+
 def execute_safe_action(action: str, folder_name: str = "") -> dict:
     """Safety Validation + Allowlisted OS Action dispatcher."""
     if action not in ALLOWED_ACTIONS:
@@ -185,15 +236,18 @@ def execute_safe_action(action: str, folder_name: str = "") -> dict:
     if action in ("VOLUME_UP", "VOLUME_DOWN"):
         pct = adjust_volume(action)
         return {"ok": True, "action": action, "volume_percent": pct, "message": f"Volume set to {pct}%"}
+    if action in ("BRIGHTNESS_UP", "BRIGHTNESS_DOWN"):
+        pct = adjust_brightness(action)
+        return {"ok": True, "action": action, "brightness_percent": pct, "message": f"Brightness set to {pct}%"}
     if action == "NEXT_TAB":
         send_hotkey(VK_CONTROL, VK_TAB)
-        return {"ok": True, "action": action, "message": "Switched to next tab (Ctrl+Tab)"}
+        return {"ok": True, "action": action, "message": "Switched to next browser tab (Ctrl+Tab)"}
     if action == "PREV_TAB":
         send_hotkey(VK_CONTROL, VK_SHIFT, VK_TAB)
-        return {"ok": True, "action": action, "message": "Switched to previous tab (Ctrl+Shift+Tab)"}
+        return {"ok": True, "action": action, "message": "Switched to previous browser tab (Ctrl+Shift+Tab)"}
     if action == "CLOSE_TAB":
         send_hotkey(VK_CONTROL, VK_W)
-        return {"ok": True, "action": action, "message": "Closed active tab (Ctrl+W)"}
+        return {"ok": True, "action": action, "message": "Closed active browser tab (Ctrl+W)"}
     if action == "CREATE_FOLDER":
         created = create_safe_folder(folder_name)
         return {"ok": True, "action": action, "path": str(created), "message": f"Created folder {created.name} in VOXACT_Folders"}
@@ -204,15 +258,19 @@ def execute_safe_action(action: str, folder_name: str = "") -> dict:
 def parse_offline_intent(transcript: str):
     """Intent parser for offline Vosk / CLI voice pipeline."""
     text = transcript.strip().lower()
-    if any(k in text for k in ("volume up", "increase volume", "louder")):
+    if any(k in text for k in ("brightness up", "increase brightness", "brighter", "velicham kootu")):
+        return "BRIGHTNESS_UP", ""
+    if any(k in text for k in ("brightness down", "decrease brightness", "dim", "velicham kammi")):
+        return "BRIGHTNESS_DOWN", ""
+    if any(k in text for k in ("volume up", "increase volume", "louder", "satham kootu")):
         return "VOLUME_UP", ""
-    if any(k in text for k in ("volume down", "decrease volume", "quieter", "lower volume")):
+    if any(k in text for k in ("volume down", "decrease volume", "quieter", "lower volume", "satham kammi")):
         return "VOLUME_DOWN", ""
-    if any(k in text for k in ("next tab", "change tab", "switch tab")):
+    if any(k in text for k in ("next tab", "change tab", "switch tab", "adutha tab")):
         return "NEXT_TAB", ""
-    if any(k in text for k in ("previous tab", "prev tab", "back tab")):
+    if any(k in text for k in ("previous tab", "prev tab", "back tab", "munnadi tab")):
         return "PREV_TAB", ""
-    if "close tab" in text:
+    if any(k in text for k in ("close tab", "tab moodu")):
         return "CLOSE_TAB", ""
     match = re.search(r"(?:create|make|new)\s+folder(?:\s+(?:named|called))?\s*([a-z0-9 _-]+)?", text)
     if match:
@@ -245,12 +303,17 @@ class LocalAssistantHandler(BaseHTTPRequestHandler):
                 vol = get_current_volume()
             except Exception:
                 vol = None
+            try:
+                bri = get_current_brightness()
+            except Exception:
+                bri = None
             self._send_json(
                 {
                     "ok": True,
-                    "service": "VOXACT Local Accessibility Assistant",
-                    "note": "Open the VOXACT web app (e.g. http://localhost:5173) and use Own System Control.",
+                    "service": "VOXACT Local Accessibility & Partner Assistant",
+                    "note": "Open the VOXACT web app (e.g. http://localhost:5173) to control this device.",
                     "volume_percent": vol,
+                    "brightness_percent": bri,
                     "sandbox_root": str(get_sandbox_root()),
                     "allowed_actions": sorted(ALLOWED_ACTIONS),
                 },
@@ -322,7 +385,7 @@ def run_offline_voice_loop(model_path: str):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="VOXACT Local Accessibility Assistant")
+    parser = argparse.ArgumentParser(description="VOXACT Local Accessibility & Partner Assistant")
     parser.add_argument("--port", type=int, default=8765, help="Localhost port (default 8765)")
     parser.add_argument("--voice", action="store_true", help="Run offline microphone VAD + Vosk STT loop")
     parser.add_argument("--vosk-model", default="vosk-model-small-en-us-0.15", help="Path to offline Vosk model")
@@ -334,7 +397,7 @@ def main():
 
     server = ThreadingHTTPServer(("127.0.0.1", args.port), LocalAssistantHandler)
     print("=" * 60)
-    print("VOXACT Own-Laptop Accessibility Assistant")
+    print("VOXACT Local Accessibility & Partner Device Assistant")
     print(f"Listening : http://127.0.0.1:{args.port}")
     print(f"Folders   : {get_sandbox_root()}")
     print("Allowed   :", ", ".join(sorted(ALLOWED_ACTIONS)))

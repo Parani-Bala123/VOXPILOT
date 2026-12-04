@@ -21,12 +21,23 @@ export interface PairVerifiedPayload {
 export interface ParentRemotePayload {
   securityCode: string;
   action: ParentalRemoteAction;
+  folderName?: string;
   parentName: string;
   sentAt: string;
 }
 
 export interface AdminWebActionPayload {
-  action: 'NEXT_TAB' | 'PREV_TAB' | 'CLOSE_TAB' | 'REMINDER_PING';
+  action:
+    | 'NEXT_TAB'
+    | 'PREV_TAB'
+    | 'CLOSE_TAB'
+    | 'REMINDER_PING'
+    | 'BRIGHTNESS_UP'
+    | 'BRIGHTNESS_DOWN'
+    | 'VOLUME_UP'
+    | 'VOLUME_DOWN'
+    | 'CREATE_FOLDER';
+  folderName?: string;
   adminName: string;
   detail?: string;
   sentAt: string;
@@ -214,6 +225,7 @@ export function subscribeRemoteBridge(handlers: {
 export interface LocalAgentStatus {
   online: boolean;
   volumePercent?: number;
+  brightnessPercent?: number;
   sandboxRoot?: string;
 }
 
@@ -261,6 +273,7 @@ export async function checkLocalAccessibilityAgent(): Promise<LocalAgentStatus> 
     return {
       online: Boolean(body?.ok),
       volumePercent: typeof body?.volume_percent === 'number' ? body.volume_percent : undefined,
+      brightnessPercent: typeof body?.brightness_percent === 'number' ? body.brightness_percent : undefined,
       sandboxRoot: typeof body?.sandbox_root === 'string' ? body.sandbox_root : undefined,
     };
   } catch {
@@ -271,7 +284,7 @@ export async function checkLocalAccessibilityAgent(): Promise<LocalAgentStatus> 
 export async function executeLocalAccessibilityAction(
   action: AccessibilityAction,
   folderName?: string,
-): Promise<{ ok: boolean; message: string; volumePercent?: number }> {
+): Promise<{ ok: boolean; message: string; volumePercent?: number; brightnessPercent?: number }> {
   const res = await fetchLocalAgent('/action', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -285,5 +298,6 @@ export async function executeLocalAccessibilityAction(
     ok: true,
     message: body?.message ?? 'Action completed',
     volumePercent: typeof body?.volume_percent === 'number' ? body.volume_percent : undefined,
+    brightnessPercent: typeof body?.brightness_percent === 'number' ? body.brightness_percent : undefined,
   };
 }

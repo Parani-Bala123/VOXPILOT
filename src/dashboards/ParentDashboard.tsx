@@ -3,13 +3,14 @@ import {
   LayoutDashboard, MonitorSmartphone, ClipboardList, Check, X, MonitorSpeaker,
   ShieldCheck, Clock, CheckCircle2, Loader2, XCircle, Plus, RefreshCw,
   KeyRound, Mic, MicOff, Send, Gamepad2, ArrowRight, ArrowLeft, XSquare,
-  Volume2, Volume1, Accessibility,
+  Volume2, Volume1, Accessibility, Sun, Moon, FolderPlus,
 } from 'lucide-react';
 import type { ActionRequest, AppUser, DeviceCommand, Task } from '@/lib/types';
 import { supabase } from '@/lib/supabase';
 import { logActivity, timeAgo } from '@/lib/activity';
-import { createTask, decideActionRequest, fetchDeviceCommands, sendVolumeCommand } from '@/lib/actions';
-import { parseParentalRemoteCommand } from '@/lib/commands';
+import { createTask, decideActionRequest, fetchDeviceCommands } from '@/lib/actions';
+import { parseParentalRemoteCommand, sanitizeFolderName } from '@/lib/commands';
+import { useLanguage } from '@/lib/languageStore';
 import { sendParentRemoteCommand, verifyChildSecurityCode } from '@/lib/remoteBridge';
 import { speechSupported, useVoice } from '@/lib/useVoice';
 import { StatCard, SectionCard, EmptyState } from '@/components/Cards';
@@ -35,6 +36,7 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
   const [active, setActive] = useState<NavId>('overview');
   const { toasts, toast } = useToasts();
   const notifications = useNotifications();
+  const { speechLang, copy } = useLanguage();
   const [voiceListening, setVoiceListening] = useState(false);
   const initialSeededRef = useRef(false);
 
@@ -49,11 +51,11 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
   const [activityDesc, setActivityDesc] = useState('');
   const [creatingActivity, setCreatingActivity] = useState(false);
 
-  // Paired two-laptop Parental Control via Child's login Security Code
   const [securityCodeInput, setSecurityCodeInput] = useState('');
   const [verifyingCode, setVerifyingCode] = useState(false);
   const [pairedChild, setPairedChild] = useState<{ code: string; name: string } | null>(null);
   const [remoteVoiceInput, setRemoteVoiceInput] = useState('');
+  const [childFolderName, setChildFolderName] = useState('Study_Notes');
 
   const loadCommands = useCallback(async () => {
     try {
@@ -124,7 +126,7 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
           toast.push('success', `Activity completed: ${updated.title}`);
           notifications.notify({
             id: `rt-child-task-${updated.id}-${updated.completed_at ?? Date.now()}`,
-            title: `Child activity completed`,
+            title: 'Child activity completed',
             detail: updated.title,
             tone: 'success',
             targetTab: 'overview',
@@ -154,7 +156,7 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
   }
 
   const executeParentalRemote = useCallback(
-    async (text: string) => {
+    async (text: string, explicitFolderName?: string) => {
       if (!pairedChild) {
         toast.push('error', 'Enter and verify the Child login Security Code first.');
         return;
@@ -165,27 +167,27 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
         return;
       }
       try {
-        if (parsed.action === 'VOLUME_UP' || parsed.action === 'VOLUME_DOWN') {
-          await sendVolumeCommand(user, parsed.action, DEFAULT_DEVICE_ID);
-          loadCommands();
-        } else {
-          await sendParentRemoteCommand({
-            securityCode: pairedChild.code,
-            action: parsed.action,
-            parentName: user.name,
-            sentAt: new Date().toISOString(),
-          });
-          await logActivity(user.name, `Parental remote: ${parsed.action}`, `Target: ${pairedChild.name}`);
-        }
+        const folderName =
+          parsed.action === 'CREATE_FOLDER'
+            ? sanitizeFolderName(explicitFolderName ?? parsed.folderName ?? childFolderName)
+            : undefined;
+        await sendParentRemoteCommand({
+          securityCode: pairedChild.code,
+          action: parsed.action,
+          folderName,
+          parentName: user.name,
+          sentAt: new Date().toISOString(),
+        });
+        await logActivity(user.name, `Parental remote: ${parsed.action}`, `Target: ${pairedChild.name}${folderName ? ` (${folderName})` : ''}`);
         toast.push('success', parsed.reply);
       } catch (err) {
         toast.push('error', err instanceof Error ? err.message : 'Remote command failed.');
       }
     },
-    [loadCommands, pairedChild, toast, user],
+    [childFolderName, pairedChild, toast, user.name],
   );
 
-  const parentRemoteVoice = useVoice({ continuous: false, onFinalTranscript: executeParentalRemote });
+  const parentRemoteVoice = useVoice({ lang: speechLang, continuous: false, onFinalTranscript: executeParentalRemote });
 
   async function decide(request: ActionRequest, status: 'approved' | 'denied') {
     try {
@@ -235,17 +237,17 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
 
   const navItems: NavItem<NavId>[] = useMemo(
     () => [
-      { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-      { id: 'requests', label: 'Action Requests', icon: ClipboardList, badge: pendingCount },
-      { id: 'device', label: 'Device & Remote Control', icon: MonitorSmartphone },
-      { id: 'accessibility', label: 'Own System Control', icon: Accessibility },
+      { id: 'overview', label: copy.overview, icon: LayoutDashboard },
+      { id: 'requests', label: copy.requests, icon: ClipboardList, badge: pendingCount },
+      { id: 'device', label: copy.deviceControl, icon: MonitorSmartphone },
+      { id: 'accessibility', label: copy.accessibility, icon: Accessibility },
     ],
-    [pendingCount],
+    [copy, pendingCount],
   );
 
   const pairingControlCard = (
     <SectionCard
-      title="Paired Child Remote Control (Security Code)"
+      title="Paired Child Full Device Control (Browser Tabs, Brightness, Volume, Folders)"
       icon={KeyRound}
       action={
         pairedChild ? (
@@ -258,7 +260,7 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
       {!pairedChild ? (
         <form onSubmit={handlePairChild} className="space-y-3">
           <p className="text-xs text-slate-400 leading-relaxed">
-            Ask your child for the 6-digit Security Code generated on their dashboard at login. Once verified, you can close gaming sessions, switch tabs, or adjust volume on their device by voice.
+            Ask your child for the 6-digit Security Code generated on their dashboard at login. Once verified, your voice commands control their actual browser tabs, screen brightness, system volume, gaming session, and folders.
           </p>
           <div className="flex flex-wrap gap-2">
             <input
@@ -279,7 +281,7 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3">
             <p className="text-xs text-emerald-200">
-              Verified Security Code <code className="font-mono font-bold">{pairedChild.code}</code> — voice commands act on <strong>{pairedChild.name}</strong>&apos;s device.
+              Verified Security Code <code className="font-mono font-bold">{pairedChild.code}</code> — commands execute on <strong>{pairedChild.name}</strong>&apos;s Windows browser &amp; OS.
             </p>
             <button
               type="button"
@@ -301,7 +303,7 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
               className={parentRemoteVoice.listening ? 'btn-danger' : 'btn-primary'}
             >
               {parentRemoteVoice.listening ? <MicOff size={15} /> : <Mic size={15} />}
-              {parentRemoteVoice.listening ? 'Stop Mic' : 'Voice Command to Child'}
+              {parentRemoteVoice.listening ? 'Stop Mic' : 'Voice Command to Partner'}
             </button>
             <form
               onSubmit={(e) => {
@@ -317,7 +319,7 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
                 className="input-field flex-1"
                 value={remoteVoiceInput}
                 onChange={(e) => setRemoteVoiceInput(e.target.value)}
-                placeholder='Say or type: "Close game", "Next tab", "Volume down"'
+                placeholder='EN/TA/Tanglish: "Game ah moodu", "Next browser tab", "Velicham kammi", "Create folder Notes"'
               />
               <button type="submit" className="btn-secondary" disabled={!remoteVoiceInput.trim()}>
                 <Send size={14} /> Run
@@ -325,24 +327,46 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
             </form>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             <button type="button" className="btn-danger !py-2.5 text-xs" onClick={() => executeParentalRemote('Close game')}>
-              <Gamepad2 size={14} /> Close Gaming App
+              <Gamepad2 size={14} /> Close Game
             </button>
             <button type="button" className="btn-secondary !py-2.5 text-xs" onClick={() => executeParentalRemote('Next tab')}>
-              <ArrowRight size={14} /> Next Tab
+              <ArrowRight size={14} className="text-emerald-400" /> Next Browser Tab
             </button>
             <button type="button" className="btn-secondary !py-2.5 text-xs" onClick={() => executeParentalRemote('Previous tab')}>
-              <ArrowLeft size={14} /> Previous Tab
+              <ArrowLeft size={14} className="text-emerald-400" /> Prev Browser Tab
             </button>
             <button type="button" className="btn-secondary !py-2.5 text-xs" onClick={() => executeParentalRemote('Close tab')}>
-              <XSquare size={14} /> Close Tab
+              <XSquare size={14} className="text-rose-400" /> Close Browser Tab
+            </button>
+            <button type="button" className="btn-secondary !py-2.5 text-xs" onClick={() => executeParentalRemote('Brightness up')}>
+              <Sun size={14} className="text-amber-400" /> Brightness +10%
+            </button>
+            <button type="button" className="btn-secondary !py-2.5 text-xs" onClick={() => executeParentalRemote('Brightness down')}>
+              <Moon size={14} className="text-amber-300" /> Brightness -10%
             </button>
             <button type="button" className="btn-secondary !py-2.5 text-xs" onClick={() => executeParentalRemote('Volume up')}>
-              <Volume2 size={14} /> Volume Up
+              <Volume2 size={14} className="text-cyan-400" /> Volume Up
             </button>
             <button type="button" className="btn-secondary !py-2.5 text-xs" onClick={() => executeParentalRemote('Volume down')}>
-              <Volume1 size={14} /> Volume Down
+              <Volume1 size={14} className="text-cyan-400" /> Volume Down
+            </button>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <input
+              className="input-field max-w-xs !py-2 text-xs"
+              value={childFolderName}
+              onChange={(e) => setChildFolderName(e.target.value)}
+              placeholder="Partner folder name"
+            />
+            <button
+              type="button"
+              className="btn-primary !py-2 text-xs"
+              onClick={() => executeParentalRemote(`Create folder ${childFolderName}`, childFolderName)}
+            >
+              <FolderPlus size={14} /> Create Folder on Child Device
             </button>
           </div>
         </div>
@@ -354,10 +378,10 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
     overview: (
       <div className="space-y-6">
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <StatCard icon={ClipboardList} label="Pending Requests" value={pendingCount} accent="bg-amber-500/20 text-amber-400" hint="Waiting for your decision" />
-          <StatCard icon={CheckCircle2} label="Approved" value={requests.filter((r) => r.status === 'approved').length} accent="bg-emerald-500/20 text-emerald-400" />
-          <StatCard icon={MonitorSmartphone} label="Child Device" value={pairedChild ? 'Paired' : deviceOnline ? 'Active' : 'Idle'} accent="bg-sky-600/20 text-sky-400" hint={lastCommand ? `Last seen ${timeAgo(lastCommand.acknowledged_at ?? lastCommand.created_at)}` : 'Enter security code'} />
-          <StatCard icon={ShieldCheck} label="Safety Mode" value="On" accent="bg-emerald-500/20 text-emerald-400" hint="Security-code verified" />
+          <StatCard icon={ClipboardList} label="Pending Requests" value={pendingCount} accent="bg-amber-500/20 text-amber-300" hint="Waiting for your decision" />
+          <StatCard icon={CheckCircle2} label="Approved" value={requests.filter((r) => r.status === 'approved').length} accent="bg-emerald-500/20 text-emerald-300" />
+          <StatCard icon={MonitorSmartphone} label="Child Device" value={pairedChild ? 'Paired' : deviceOnline ? 'Active' : 'Idle'} accent="bg-cyan-500/20 text-cyan-300" hint={lastCommand ? `Last seen ${timeAgo(lastCommand.acknowledged_at ?? lastCommand.created_at)}` : 'Enter security code'} />
+          <StatCard icon={ShieldCheck} label="Safety Mode" value="On" accent="bg-emerald-500/20 text-emerald-300" hint="Security-code verified" />
         </div>
 
         {pairingControlCard}
@@ -372,7 +396,7 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
           }
         >
           {showActivityForm && (
-            <form onSubmit={handleAssignActivity} className="mb-4 space-y-3 bg-navy-800/60 border border-navy-600 rounded-xl p-4 animate-fade-up">
+            <form onSubmit={handleAssignActivity} className="mb-4 space-y-3 bg-slate-900/70 border border-white/10 rounded-xl p-4 animate-fade-up">
               <div>
                 <label className="block text-xs font-medium text-slate-400 mb-1">Activity title</label>
                 <input
@@ -407,7 +431,7 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
           ) : (
             <ul className="space-y-2.5">
               {childTasks.map((t) => (
-                <li key={t.id} className="flex items-center justify-between gap-3 rounded-lg border border-navy-600 bg-navy-800/50 p-3">
+                <li key={t.id} className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-slate-900/60 p-3">
                   <div>
                     <p className="text-sm font-medium text-white">{t.title}</p>
                     {t.description && <p className="text-xs text-slate-400 mt-0.5">{t.description}</p>}
@@ -434,7 +458,7 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
         ) : (
           <ul className="space-y-3">
             {requests.map((r) => (
-              <li key={r.id} className="rounded-xl border border-navy-600 bg-navy-800/50 p-4">
+              <li key={r.id} className="rounded-xl border border-white/10 bg-slate-900/60 p-4">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <p className="text-sm font-semibold text-white">
@@ -474,12 +498,12 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
           title="Child Device Status"
           icon={MonitorSmartphone}
           action={
-            <button onClick={loadCommands} className="text-xs text-sky-400 hover:text-sky-300 flex items-center gap-1">
+            <button onClick={loadCommands} className="text-xs text-cyan-400 hover:text-cyan-300 flex items-center gap-1">
               <RefreshCw size={12} /> Refresh
             </button>
           }
         >
-          <div className="flex items-center gap-4 rounded-xl border border-navy-600 bg-navy-800/50 p-4">
+          <div className="flex items-center gap-4 rounded-xl border border-white/10 bg-slate-900/60 p-4">
             <div className={`p-3 rounded-xl ${deviceOnline ? 'bg-emerald-500/15 text-emerald-400' : 'bg-slate-500/15 text-slate-400'}`}>
               <MonitorSpeaker size={24} />
             </div>
@@ -492,10 +516,6 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
               </p>
             </div>
           </div>
-          <p className="text-xs text-slate-500 mt-3 flex items-center gap-1.5">
-            <ShieldCheck size={12} className="text-emerald-400" />
-            Parental safety mode: volume commands and paired session controls are explicit and visible.
-          </p>
         </SectionCard>
 
         <SectionCard title="Device Command History" icon={Clock}>
@@ -504,12 +524,12 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
           ) : (
             <ul className="space-y-2.5">
               {commands.map((c) => (
-                <li key={c.id} className="flex items-center justify-between gap-3 rounded-lg border border-navy-600 bg-navy-800/50 p-3">
+                <li key={c.id} className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-slate-900/60 p-3">
                   <div className="flex items-center gap-2.5">
                     {c.status === 'completed' ? (
                       <CheckCircle2 size={15} className="text-emerald-400" />
                     ) : c.status === 'failed' ? (
-                      <XCircle size={15} className="text-red-400" />
+                      <XCircle size={15} className="text-rose-400" />
                     ) : (
                       <Clock size={15} className="text-slate-500" />
                     )}
@@ -558,7 +578,7 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
     >
       <div className="mb-6">
         <h1 className="font-display text-2xl font-bold text-white">{activeItem?.label}</h1>
-        <p className="text-sm text-slate-400 mt-0.5">Family safety, with full transparency</p>
+        <p className="text-sm text-slate-400 mt-0.5">{copy.tagline}</p>
       </div>
       {content[active]}
       <ToastStack toasts={toasts} dismiss={toast.dismiss} />

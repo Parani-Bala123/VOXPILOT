@@ -16,7 +16,13 @@ import type {
 import { supabase } from '@/lib/supabase';
 import { timeAgo } from '@/lib/activity';
 import { raiseEmergencyAlert, reportIssue, updateTaskStatus } from '@/lib/actions';
-import { playAlertChime, subscribeRemoteBridge } from '@/lib/remoteBridge';
+import { useLanguage } from '@/lib/languageStore';
+import {
+  LocalAgentOfflineError,
+  executeLocalAccessibilityAction,
+  playAlertChime,
+  subscribeRemoteBridge,
+} from '@/lib/remoteBridge';
 import { speakReply } from '@/lib/useVoice';
 import { StatCard, SectionCard, EmptyState } from '@/components/Cards';
 import { StatusBadge } from '@/components/Badge';
@@ -30,7 +36,6 @@ import { AccessibilityControlPanel } from '@/components/AccessibilityControlPane
 import { TaskReminderModal } from '@/components/TaskReminderModal';
 
 type NavId = 'overview' | 'tasks' | 'voice' | 'reports' | 'accessibility';
-const TAB_ORDER: NavId[] = ['overview', 'tasks', 'voice', 'reports', 'accessibility'];
 
 const EMERGENCY_PRESETS = [
   'Need water — patient service request',
@@ -44,6 +49,7 @@ export function UserDashboard({ user, onSignOut }: { user: AppUser; onSignOut: (
   const [active, setActive] = useState<NavId>('overview');
   const { toasts, toast } = useToasts();
   const notifications = useNotifications();
+  const { copy } = useLanguage();
   const [voiceListening, setVoiceListening] = useState(false);
 
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -128,23 +134,11 @@ export function UserDashboard({ user, onSignOut }: { user: AppUser; onSignOut: (
     };
   }, [loadAll, notifications, toast, user.id]);
 
-  // Listen for cross-laptop Admin web-UI actions (tab switching / reminders; no OS actions).
+  // Listen for cross-laptop Admin actions (browser tabs, brightness, volume, folder, or web reminders)
   useEffect(() => {
     return subscribeRemoteBridge({
-      onAdminWebAction: (payload) => {
-        if (payload.action === 'NEXT_TAB') {
-          setActive((prev) => TAB_ORDER[(TAB_ORDER.indexOf(prev) + 1) % TAB_ORDER.length]);
-          playAlertChime('action');
-          toast.push('info', `${payload.adminName} switched tab on your web dashboard.`);
-        } else if (payload.action === 'PREV_TAB') {
-          setActive((prev) => TAB_ORDER[(TAB_ORDER.indexOf(prev) - 1 + TAB_ORDER.length) % TAB_ORDER.length]);
-          playAlertChime('action');
-          toast.push('info', `${payload.adminName} switched to previous tab.`);
-        } else if (payload.action === 'CLOSE_TAB') {
-          setReminderTask(null);
-          setActive('overview');
-          toast.push('info', `${payload.adminName} closed the active view.`);
-        } else if (payload.action === 'REMINDER_PING') {
+      onAdminWebAction: async (payload) => {
+        if (payload.action === 'REMINDER_PING') {
           playAlertChime('task');
           toast.push('warning', `Reminder from ${payload.adminName}: please check your assigned tasks.`);
           notifications.notify({
@@ -153,6 +147,19 @@ export function UserDashboard({ user, onSignOut }: { user: AppUser; onSignOut: (
             tone: 'warning',
             targetTab: 'tasks',
           });
+          return;
+        }
+
+        try {
+          const result = await executeLocalAccessibilityAction(payload.action, payload.folderName);
+          playAlertChime('action');
+          toast.push('info', `${payload.adminName}: ${result.message}`);
+        } catch (err) {
+          if (err instanceof LocalAgentOfflineError) {
+            toast.push('warning', `Partner action ${payload.action} received — run "python python-agent\\local_assistant.py" on this device for OS/browser control.`);
+          } else {
+            toast.push('error', err instanceof Error ? err.message : `Could not execute ${payload.action}`);
+          }
         }
       },
     });
@@ -221,13 +228,13 @@ export function UserDashboard({ user, onSignOut }: { user: AppUser; onSignOut: (
 
   const navItems: NavItem<NavId>[] = useMemo(
     () => [
-      { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-      { id: 'tasks', label: 'My Tasks', icon: ClipboardList, badge: pendingCount },
-      { id: 'voice', label: 'Voice Control', icon: Mic },
-      { id: 'reports', label: 'Report Issue', icon: FileWarning },
-      { id: 'accessibility', label: 'Own System Control', icon: Accessibility },
+      { id: 'overview', label: copy.overview, icon: LayoutDashboard },
+      { id: 'tasks', label: copy.tasks, icon: ClipboardList, badge: pendingCount },
+      { id: 'voice', label: copy.voiceControl, icon: Mic },
+      { id: 'reports', label: copy.reports, icon: FileWarning },
+      { id: 'accessibility', label: copy.accessibility, icon: Accessibility },
     ],
-    [pendingCount],
+    [copy, pendingCount],
   );
 
   const filteredTasks = useMemo(
@@ -239,10 +246,10 @@ export function UserDashboard({ user, onSignOut }: { user: AppUser; onSignOut: (
     overview: (
       <div className="space-y-6">
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <StatCard icon={ListChecks} label="My Tasks" value={tasks.length} accent="bg-sky-600/20 text-sky-400" />
-          <StatCard icon={Clock} label="Pending" value={pendingCount} accent="bg-amber-500/20 text-amber-400" />
-          <StatCard icon={CheckCircle2} label="Completed" value={completedCount} accent="bg-emerald-500/20 text-emerald-400" />
-          <StatCard icon={Siren} label="Active Alerts" value={activeAlertsCount} accent="bg-red-500/20 text-red-400" hint="SOS available 24/7" />
+          <StatCard icon={ListChecks} label="My Tasks" value={tasks.length} accent="bg-cyan-500/20 text-cyan-300" />
+          <StatCard icon={Clock} label="Pending" value={pendingCount} accent="bg-amber-500/20 text-amber-300" />
+          <StatCard icon={CheckCircle2} label="Completed" value={completedCount} accent="bg-emerald-500/20 text-emerald-300" />
+          <StatCard icon={Siren} label="Active Alerts" value={activeAlertsCount} accent="bg-rose-500/20 text-rose-300" hint="SOS available 24/7" />
         </div>
 
         <SectionCard title="Quick Emergency & Patient Service (SOS)" icon={Siren}>
@@ -270,8 +277,8 @@ export function UserDashboard({ user, onSignOut }: { user: AppUser; onSignOut: (
                     onClick={() => setSosMessage(preset)}
                     className={`text-xs rounded-full px-2.5 py-1 border transition-colors ${
                       sosMessage === preset
-                        ? 'bg-red-500/20 border-red-500/50 text-red-200'
-                        : 'bg-navy-800 border-navy-600 text-slate-400 hover:text-white'
+                        ? 'bg-rose-500/20 border-rose-500/50 text-rose-200'
+                        : 'bg-slate-900/70 border-white/10 text-slate-400 hover:text-white'
                     }`}
                   >
                     {preset}
@@ -285,7 +292,7 @@ export function UserDashboard({ user, onSignOut }: { user: AppUser; onSignOut: (
                   className="btn-secondary !px-4"
                   disabled={sosSending}
                 >
-                  <Droplets size={16} className="text-sky-400" /> Need Water
+                  <Droplets size={16} className="text-cyan-400" /> Need Water
                 </button>
                 <button type="submit" className="btn-danger !px-6" disabled={sosSending}>
                   {sosSending ? <Loader2 size={16} className="animate-spin" /> : <Siren size={16} />}
@@ -303,14 +310,14 @@ export function UserDashboard({ user, onSignOut }: { user: AppUser; onSignOut: (
           <SectionCard
             title="My Assigned Tasks"
             icon={ClipboardList}
-            action={<button onClick={() => setActive('tasks')} className="text-xs text-sky-400 hover:text-sky-300">Open tasks</button>}
+            action={<button onClick={() => setActive('tasks')} className="text-xs text-cyan-400 hover:text-cyan-300">Open tasks</button>}
           >
             {tasks.length === 0 ? (
               <EmptyState icon={ClipboardList} text="No tasks assigned yet." />
             ) : (
               <ul className="space-y-2.5">
                 {tasks.slice(0, 4).map((t) => (
-                  <li key={t.id} className="flex items-center justify-between gap-3 rounded-lg border border-navy-600 bg-navy-800/50 p-3">
+                  <li key={t.id} className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-slate-900/60 p-3">
                     <div className="min-w-0">
                       <p className="text-sm font-medium text-white truncate">{t.title}</p>
                       <p className="text-xs text-slate-500">{t.domain} · {timeAgo(t.created_at)}</p>
@@ -328,7 +335,7 @@ export function UserDashboard({ user, onSignOut }: { user: AppUser; onSignOut: (
             ) : (
               <ul className="space-y-2.5">
                 {myAlerts.slice(0, 4).map((a) => (
-                  <li key={a.id} className="flex items-center justify-between gap-3 rounded-lg border border-navy-600 bg-navy-800/50 p-3">
+                  <li key={a.id} className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-slate-900/60 p-3">
                     <div className="min-w-0">
                       <p className="text-sm font-medium text-white truncate">{a.message}</p>
                       <p className="text-xs text-slate-500 truncate">{a.location} · {timeAgo(a.created_at)}</p>
@@ -366,7 +373,7 @@ export function UserDashboard({ user, onSignOut }: { user: AppUser; onSignOut: (
         ) : (
           <ul className="space-y-3">
             {filteredTasks.map((task) => (
-              <li key={task.id} className="rounded-xl border border-navy-600 bg-navy-800/50 p-4">
+              <li key={task.id} className="rounded-xl border border-white/10 bg-slate-900/60 p-4">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <p className="text-sm font-semibold text-white">{task.title}</p>
@@ -458,7 +465,7 @@ export function UserDashboard({ user, onSignOut }: { user: AppUser; onSignOut: (
           ) : (
             <ul className="space-y-3">
               {myReports.map((r) => (
-                <li key={r.id} className="rounded-xl border border-navy-600 bg-navy-800/50 p-4">
+                <li key={r.id} className="rounded-xl border border-white/10 bg-slate-900/60 p-4">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
                       <div className="flex items-center gap-2 mb-1">
@@ -501,7 +508,7 @@ export function UserDashboard({ user, onSignOut }: { user: AppUser; onSignOut: (
     >
       <div className="mb-6">
         <h1 className="font-display text-2xl font-bold text-white">{activeItem?.label}</h1>
-        <p className="text-sm text-slate-400 mt-0.5">Speak or type — VOXACT turns it into action</p>
+        <p className="text-sm text-slate-400 mt-0.5">{copy.tagline}</p>
       </div>
       {content[active]}
       <TaskReminderModal

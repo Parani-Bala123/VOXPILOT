@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   Mic, MicOff, Volume2, Volume1, Send, AlertTriangle, MonitorSpeaker,
-  Keyboard, CheckCircle2, Radio, Clock, XCircle, RefreshCw, VolumeX,
+  Keyboard, CheckCircle2, Radio, Clock, XCircle, RefreshCw, VolumeX, Sparkles,
 } from 'lucide-react';
 import type { AppUser, CommandType, DeviceCommand } from '@/lib/types';
 import { timeAgo } from '@/lib/activity';
 import { speakReply, speechSupported, useVoice } from '@/lib/useVoice';
 import { parseCommand, phrasesForRole } from '@/lib/commands';
+import { useLanguage } from '@/lib/languageStore';
 import {
   fetchDeviceCommands,
   raiseEmergencyAlert,
@@ -45,6 +46,7 @@ export function VoiceControlPanel({
   onListeningChange?: (listening: boolean) => void;
   onActionSuccess?: () => void;
 }) {
+  const { speechLang, copy } = useLanguage();
   const [targetDeviceId, setTargetDeviceId] = useState(deviceId);
   const [textCommand, setTextCommand] = useState('');
   const [commandLog, setCommandLog] = useState<CommandRecord[]>([]);
@@ -59,7 +61,7 @@ export function VoiceControlPanel({
       const list = await fetchDeviceCommands(cleanId, 8);
       setDeviceCommands(list);
     } catch {
-      // Edge function may not be deployed locally during offline dev; ignore silently on background poll.
+      // Ignore if Edge Function not deployed yet
     } finally {
       setLoadingCommands(false);
     }
@@ -82,10 +84,14 @@ export function VoiceControlPanel({
   const executeIntent = useCallback(
     async (heard: string) => {
       const parsed = parseCommand(heard, user.role);
+      const nluInfo =
+        parsed.detectedLanguage && parsed.confidence
+          ? ` [${parsed.detectedLanguage.toUpperCase()} · ${Math.round(parsed.confidence * 100)}%]`
+          : '';
       const record: CommandRecord = {
         id: Date.now() + Math.random(),
         heard,
-        label: parsed.label,
+        label: `${parsed.label}${nluInfo}`,
         status: 'unknown',
         detail: '',
         time: new Date().toISOString(),
@@ -153,7 +159,7 @@ export function VoiceControlPanel({
     [loadDeviceCommands, onActionSuccess, targetDeviceId, toast, user, voiceFeedback],
   );
 
-  const voice = useVoice({ onFinalTranscript: executeIntent });
+  const voice = useVoice({ lang: speechLang, onFinalTranscript: executeIntent });
 
   useEffect(() => {
     onListeningChange?.(voice.listening);
@@ -199,26 +205,24 @@ export function VoiceControlPanel({
   return (
     <div className="space-y-6">
       <SectionCard
-        title="Voice Control"
+        title="Multilingual Voice Control (EN · தமிழ் · Tanglish)"
         icon={Mic}
         action={
           <button
             type="button"
             onClick={() => setVoiceFeedback((v) => !v)}
-            className="text-xs text-slate-400 hover:text-sky-300 flex items-center gap-1.5"
-            title="Toggle spoken confirmation replies"
+            className="text-xs text-slate-400 hover:text-cyan-300 flex items-center gap-1.5"
           >
-            {voiceFeedback ? <Volume2 size={14} className="text-sky-400" /> : <VolumeX size={14} />}
+            {voiceFeedback ? <Volume2 size={14} className="text-cyan-400" /> : <VolumeX size={14} />}
             {voiceFeedback ? 'Voice reply on' : 'Voice reply muted'}
           </button>
         }
       >
         {!voiceAvailable && (
-          <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3.5 mb-4">
+          <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 mb-4">
             <AlertTriangle size={16} className="text-amber-400 mt-0.5 shrink-0" />
             <p className="text-sm text-amber-200 leading-relaxed">
-              This browser does not support the Web Speech API. Use Chrome or Edge on desktop, or use
-              the text fallback below — every command works either way.
+              This browser does not support the Web Speech API. Use Chrome or Edge on desktop, or use the text input below.
             </p>
           </div>
         )}
@@ -227,26 +231,26 @@ export function VoiceControlPanel({
             type="button"
             onClick={voice.listening ? voice.stop : voice.start}
             disabled={!voiceAvailable}
-            className={`w-28 h-28 rounded-full flex items-center justify-center transition-all duration-300 ${
+            className={`w-28 h-28 rounded-full flex items-center justify-center transition-all duration-300 shadow-2xl ${
               voice.listening
-                ? 'bg-red-600 animate-pulse-ring'
-                : 'bg-sky-600 hover:bg-sky-500 hover:scale-105 disabled:opacity-40 disabled:hover:scale-100'
+                ? 'bg-gradient-to-br from-rose-500 to-red-600 animate-pulse-ring'
+                : 'bg-gradient-to-br from-cyan-500 to-indigo-600 hover:scale-105 disabled:opacity-40'
             }`}
             aria-label={voice.listening ? 'Stop listening' : 'Start listening'}
           >
             {voice.listening ? <MicOff size={36} className="text-white" /> : <Mic size={36} className="text-white" />}
           </button>
           <p className="mt-4 text-sm font-medium text-white">
-            {voice.listening ? 'Listening… speak a command' : 'Tap to start voice control'}
+            {voice.listening ? copy.voiceListening : copy.pushToTalk}
           </p>
           {voice.listening && voice.interim && (
-            <p className="mt-2 text-sm text-sky-300 italic animate-listening">“{voice.interim}”</p>
+            <p className="mt-2 text-sm text-cyan-300 italic animate-listening">“{voice.interim}”</p>
           )}
-          {voice.error && <p className="mt-2 text-xs text-red-400 text-center max-w-md">{voice.error}</p>}
+          {voice.error && <p className="mt-2 text-xs text-rose-400 text-center max-w-md">{voice.error}</p>}
         </div>
-        <div className="border-t border-navy-700/60 pt-4">
-          <p className="text-xs uppercase tracking-wider text-slate-500 font-medium mb-2">
-            Approved commands (click to run or speak)
+        <div className="border-t border-white/10 pt-4">
+          <p className="text-xs uppercase tracking-wider text-slate-500 font-medium mb-2 flex items-center gap-1.5">
+            <Sparkles size={12} className="text-cyan-400" /> Sample phrases (speak naturally in any language)
           </p>
           <div className="flex flex-wrap gap-2">
             {phrases.map((phrase) => (
@@ -254,11 +258,29 @@ export function VoiceControlPanel({
                 key={phrase}
                 type="button"
                 onClick={() => executeIntent(phrase)}
-                className="text-xs bg-navy-800 hover:bg-navy-700 border border-navy-600 hover:border-sky-500/50 rounded-full px-3 py-1 text-slate-300 hover:text-white transition-colors"
+                className="text-xs bg-slate-900/80 hover:bg-slate-800 border border-white/10 hover:border-cyan-400/50 rounded-full px-3 py-1 text-slate-300 hover:text-white transition-colors"
               >
                 “{phrase}”
               </button>
             ))}
+            {user.role === 'user' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => executeIntent('Thanni venum')}
+                  className="text-xs bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-400/30 rounded-full px-3 py-1 text-cyan-200 transition-colors"
+                >
+                  “Thanni venum”
+                </button>
+                <button
+                  type="button"
+                  onClick={() => executeIntent('Machine odanjuduchu')}
+                  className="text-xs bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-400/30 rounded-full px-3 py-1 text-cyan-200 transition-colors"
+                >
+                  “Machine odanjuduchu”
+                </button>
+              </>
+            )}
           </div>
         </div>
         <form onSubmit={handleTextCommand} className="mt-4 flex gap-2">
@@ -266,7 +288,7 @@ export function VoiceControlPanel({
             className="input-field flex-1"
             value={textCommand}
             onChange={(e) => setTextCommand(e.target.value)}
-            placeholder={`Text fallback — type a command, e.g. "${phrases[0]}"`}
+            placeholder='Try English, Tamil, or Tanglish — e.g. "Thanni venum", "உதவி", "Volume up"'
           />
           <button type="submit" className="btn-primary" disabled={!textCommand.trim()}>
             <Send size={15} /> Run
@@ -275,23 +297,23 @@ export function VoiceControlPanel({
       </SectionCard>
 
       {showCommandLog && (
-        <SectionCard title="Recognized Commands" icon={Keyboard}>
+        <SectionCard title="NLU Predictions & Recognized Commands" icon={Keyboard}>
           {commandLog.length === 0 ? (
             <EmptyState icon={Mic} text="No commands yet — speak, click a phrase, or type one above." />
           ) : (
             <ul className="space-y-2.5">
               {commandLog.map((c) => (
-                <li key={c.id} className="flex items-start gap-3 rounded-lg border border-navy-600 bg-navy-800/50 p-3">
+                <li key={c.id} className="flex items-start gap-3 rounded-xl border border-white/10 bg-slate-900/60 p-3">
                   {c.status === 'sent' ? (
                     <CheckCircle2 size={16} className="text-emerald-400 mt-0.5 shrink-0" />
                   ) : c.status === 'failed' ? (
-                    <AlertTriangle size={16} className="text-red-400 mt-0.5 shrink-0" />
+                    <AlertTriangle size={16} className="text-rose-400 mt-0.5 shrink-0" />
                   ) : (
                     <Radio size={16} className="text-slate-500 mt-0.5 shrink-0" />
                   )}
                   <div className="min-w-0">
                     <p className="text-sm text-white truncate">“{c.heard}”</p>
-                    <p className="text-xs text-slate-500">
+                    <p className="text-xs text-slate-400">
                       {c.label}
                       {c.detail && ` · ${c.detail}`}
                     </p>
@@ -311,16 +333,16 @@ export function VoiceControlPanel({
           <button
             type="button"
             onClick={loadDeviceCommands}
-            className="text-xs text-sky-400 hover:text-sky-300 flex items-center gap-1"
+            className="text-xs text-cyan-400 hover:text-cyan-300 flex items-center gap-1"
           >
             <RefreshCw size={12} className={loadingCommands ? 'animate-spin' : ''} /> Sync status
           </button>
         }
       >
         <p className="text-sm text-slate-400 mb-4">
-          Sends <code className="text-sky-300">VOLUME_UP</code> or{' '}
-          <code className="text-sky-300">VOLUME_DOWN</code> to your registered Windows device running{' '}
-          <code className="text-slate-300">python-agent/agent.py</code>. No other device commands are permitted.
+          Sends <code className="text-cyan-300">VOLUME_UP</code> or{' '}
+          <code className="text-cyan-300">VOLUME_DOWN</code> to your registered Windows device running{' '}
+          <code className="text-slate-300">python-agent/agent.py</code>.
         </p>
 
         {allowDeviceIdEdit && (
@@ -336,27 +358,16 @@ export function VoiceControlPanel({
         )}
 
         <div className="grid grid-cols-2 gap-3">
-          <button
-            type="button"
-            className="btn-secondary !py-4 flex-col gap-1.5"
-            onClick={() => handleVolume('VOLUME_UP')}
-          >
-            <Volume2 size={22} className="text-sky-400" /> Volume Up
+          <button type="button" className="btn-secondary !py-4 flex-col gap-1.5" onClick={() => handleVolume('VOLUME_UP')}>
+            <Volume2 size={22} className="text-cyan-400" /> Volume Up
           </button>
-          <button
-            type="button"
-            className="btn-secondary !py-4 flex-col gap-1.5"
-            onClick={() => handleVolume('VOLUME_DOWN')}
-          >
-            <Volume1 size={22} className="text-sky-400" /> Volume Down
+          <button type="button" className="btn-secondary !py-4 flex-col gap-1.5" onClick={() => handleVolume('VOLUME_DOWN')}>
+            <Volume1 size={22} className="text-cyan-400" /> Volume Down
           </button>
         </div>
-        <p className="text-xs text-slate-500 mt-3 flex items-center gap-1.5">
-          <MonitorSpeaker size={12} /> Target device: {targetDeviceId.trim() || DEFAULT_DEVICE_ID} — commands expire after 2 minutes if not picked up.
-        </p>
 
         {deviceCommands.length > 0 && (
-          <div className="mt-4 pt-4 border-t border-navy-700/60">
+          <div className="mt-4 pt-4 border-t border-white/10">
             <p className="text-xs uppercase tracking-wider text-slate-500 font-medium mb-2.5">
               Recent Device Queue
             </p>
@@ -364,13 +375,13 @@ export function VoiceControlPanel({
               {deviceCommands.slice(0, 5).map((cmd) => (
                 <li
                   key={cmd.id}
-                  className="flex items-center justify-between gap-3 rounded-lg border border-navy-700 bg-navy-800/40 px-3 py-2"
+                  className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-slate-900/50 px-3 py-2"
                 >
                   <div className="flex items-center gap-2 min-w-0">
                     {cmd.status === 'completed' ? (
                       <CheckCircle2 size={14} className="text-emerald-400 shrink-0" />
                     ) : cmd.status === 'failed' ? (
-                      <XCircle size={14} className="text-red-400 shrink-0" />
+                      <XCircle size={14} className="text-rose-400 shrink-0" />
                     ) : (
                       <Clock size={14} className="text-amber-400 shrink-0" />
                     )}

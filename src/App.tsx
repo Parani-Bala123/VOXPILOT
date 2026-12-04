@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import type { AppUser } from '@/lib/types';
+import { LanguageProvider } from '@/lib/languageContext';
 import { LoginScreen } from '@/components/LoginScreen';
 import { AdminDashboard } from '@/dashboards/AdminDashboard';
 import { UserDashboard } from '@/dashboards/UserDashboard';
 import { ParentDashboard } from '@/dashboards/ParentDashboard';
 import { ChildDashboard } from '@/dashboards/ChildDashboard';
 
-function App() {
+function AppContent() {
   const [user, setUser] = useState<AppUser | null>(null);
 
   if (!user) {
@@ -25,6 +26,14 @@ function App() {
     default:
       return <UserDashboard user={user} onSignOut={signOut} />;
   }
+}
+
+function App() {
+  return (
+    <LanguageProvider>
+      <AppContent />
+    </LanguageProvider>
+  );
 }
 
 export default App;
