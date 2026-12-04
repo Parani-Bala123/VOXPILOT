@@ -99,6 +99,12 @@ export function VoiceControlPanel({
           record.detail = 'Emergency alert raised';
           toast.push('warning', parsed.reply);
           onActionSuccess?.();
+        } else if (parsed.intent === 'need_water') {
+          await raiseEmergencyAlert(user, 'Patient bedside / current location', `Service request: ${heard}`);
+          record.status = 'sent';
+          record.detail = 'Water / service alert sent to admin';
+          toast.push('warning', parsed.reply);
+          onActionSuccess?.();
         } else if (parsed.intent === 'machine_failure') {
           await reportIssue(user, {
             category: 'machine_failure',

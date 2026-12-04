@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   LayoutDashboard, ClipboardList, Siren, FileWarning, Activity, Loader2,
   Users, ListChecks, Clock, AlertTriangle, Plus, RefreshCw, CheckCircle2, Eye,
-  Search, RotateCcw,
+  Search, RotateCcw, Accessibility, Layers, Mic, MicOff, Send, Volume2, VolumeX,
 } from 'lucide-react';
 import type {
   ActionRequest,
@@ -19,6 +19,9 @@ import type {
 import { supabase } from '@/lib/supabase';
 import { timeAgo } from '@/lib/activity';
 import { createTask, updateAlertStatus, updateIssueStatus, updateTaskStatus } from '@/lib/actions';
+import { parseAdminVoiceCommand } from '@/lib/commands';
+import { playAlertChime, sendAdminWebAction } from '@/lib/remoteBridge';
+import { speakReply, speechSupported, useVoice } from '@/lib/useVoice';
 import { StatCard, SectionCard, EmptyState } from '@/components/Cards';
 import { StatusBadge } from '@/components/Badge';
 import { DashboardLayout } from '@/components/DashboardLayout';
@@ -26,15 +29,20 @@ import type { NavItem } from '@/components/DashboardLayout';
 import { ToastStack } from '@/components/Toast';
 import { useToasts } from '@/lib/toast';
 import { useNotifications } from '@/lib/notifications';
+import { AccessibilityControlPanel } from '@/components/AccessibilityControlPanel';
+import { WorkflowOverview } from '@/components/WorkflowOverview';
 
 type TaskWithUser = Task & { assignee?: { name: string } | null };
-type NavId = 'overview' | 'tasks' | 'alerts' | 'reports' | 'activity';
+type NavId = 'overview' | 'tasks' | 'alerts' | 'reports' | 'activity' | 'accessibility' | 'workflow';
 
 export function AdminDashboard({ user, onSignOut }: { user: AppUser; onSignOut: () => void }) {
   const [active, setActive] = useState<NavId>('overview');
   const { toasts, toast } = useToasts();
   const notifications = useNotifications();
   const initialSeededRef = useRef(false);
+  const [voiceListening, setVoiceListening] = useState(false);
+  const [audibleAlerts, setAudibleAlerts] = useState(true);
+  const [adminVoiceInput, setAdminVoiceInput] = useState('');
 
   const [tasks, setTasks] = useState<TaskWithUser[]>([]);
   const [alerts, setAlerts] = useState<EmergencyAlert[]>([]);
@@ -120,6 +128,10 @@ export function AdminDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'emergency_alerts' }, (payload) => {
         const alert = payload.new as EmergencyAlert;
         loadAll();
+        if (audibleAlerts) {
+          playAlertChime('emergency');
+          speakReply(`Alert from ${alert.user_name}: ${alert.message}`);
+        }
         toast.push('warning', `Emergency alert from ${alert.user_name}: ${alert.message}`);
         notifications.notify({
           id: `rt-alert-${alert.id}`,
@@ -134,6 +146,7 @@ export function AdminDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'issue_reports' }, (payload) => {
         const rep = payload.new as IssueReport;
         loadAll();
+        if (audibleAlerts) playAlertChime('emergency');
         toast.push('info', `New ${rep.severity} issue report from ${rep.user_name}`);
         notifications.notify({
           id: `rt-report-${rep.id}`,
@@ -176,7 +189,48 @@ export function AdminDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [loadAll, notifications, toast]);
+  }, [audibleAlerts, loadAll, notifications, toast]);
+
+  const executeAdminVoice = useCallback(
+    async (text: string) => {
+      const parsed = parseAdminVoiceCommand(text);
+      if (!parsed.valid || !parsed.command) {
+        toast.push('error', parsed.reply);
+        return;
+      }
+      try {
+        if (parsed.command.kind === 'ASSIGN_TASK') {
+          const target = assignableUsers.find((u) => u.role === 'user') ?? assignableUsers[0];
+          if (!target) {
+            toast.push('error', 'No user account available for task assignment.');
+            return;
+          }
+          await createTask(user, {
+            title: parsed.command.title,
+            description: 'Assigned by Admin via voice command.',
+            domain: taskDomain,
+            assignedTo: target.id,
+            assigneeName: target.name,
+          });
+          toast.push('success', parsed.reply);
+          loadAll();
+        } else {
+          await sendAdminWebAction({
+            action: parsed.command.action,
+            adminName: user.name,
+            detail: parsed.label,
+            sentAt: new Date().toISOString(),
+          });
+          toast.push('info', parsed.reply);
+        }
+      } catch (err) {
+        toast.push('error', err instanceof Error ? err.message : 'Admin voice action failed.');
+      }
+    },
+    [assignableUsers, loadAll, taskDomain, toast, user],
+  );
+
+  const adminVoice = useVoice({ continuous: false, onFinalTranscript: executeAdminVoice });
 
   const stats = useMemo(() => {
     const activeAlerts = alerts.filter((a) => a.status === 'active').length;
@@ -198,6 +252,8 @@ export function AdminDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
       { id: 'alerts', label: 'Emergency Alerts', icon: Siren, badge: stats.activeAlerts },
       { id: 'reports', label: 'Issue Reports', icon: FileWarning, badge: stats.openReports },
       { id: 'activity', label: 'Recent Activity', icon: Activity },
+      { id: 'accessibility', label: 'Own System Control', icon: Accessibility },
+      { id: 'workflow', label: 'Workflow & Stack', icon: Layers },
     ],
     [stats.activeAlerts, stats.openReports, stats.pendingTasks],
   );
@@ -287,15 +343,111 @@ export function AdminDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
     }
   }
 
+  const latestActiveAlert = alerts.find((a) => a.status === 'active');
+
   const content = {
     overview: (
       <div className="space-y-6">
+        {latestActiveAlert && (
+          <div className="rounded-2xl border-2 border-red-500/70 bg-red-500/15 p-4 flex flex-wrap items-center justify-between gap-3 animate-fade-up">
+            <div className="flex items-start gap-3">
+              <Siren size={22} className="text-red-400 mt-0.5 shrink-0 animate-pulse" />
+              <div>
+                <p className="text-sm font-bold text-white">
+                  Live Alert from {latestActiveAlert.user_name}: {latestActiveAlert.message}
+                </p>
+                <p className="text-xs text-red-200/80 mt-0.5">
+                  Location: {latestActiveAlert.location} · {timeAgo(latestActiveAlert.created_at)}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                className="btn-secondary !py-1.5 !px-3 text-xs"
+                onClick={() => handleAlertAction(latestActiveAlert, 'acknowledged')}
+              >
+                Acknowledge
+              </button>
+              <button
+                className="btn-primary !py-1.5 !px-3 text-xs"
+                onClick={() => handleAlertAction(latestActiveAlert, 'resolved')}
+              >
+                Resolve
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <StatCard icon={Users} label="Total Users" value={stats.totalUsers} accent="bg-sky-600/20 text-sky-400" hint="Active demo accounts" />
           <StatCard icon={ListChecks} label="Assigned Tasks" value={stats.totalTasks} accent="bg-indigo-500/20 text-indigo-300" hint="All time" />
           <StatCard icon={Clock} label="Pending Tasks" value={stats.pendingTasks} accent="bg-amber-500/20 text-amber-400" hint="Not yet completed" />
           <StatCard icon={AlertTriangle} label="Active Alerts" value={stats.activeAlerts} accent="bg-red-500/20 text-red-400" hint="Awaiting response" />
         </div>
+
+        {/* Admin Voice & Remote Web Command Bar */}
+        <SectionCard
+          title="Admin Voice Dispatch (To User Web Laptop)"
+          icon={Mic}
+          action={
+            <button
+              type="button"
+              onClick={() => setAudibleAlerts((v) => !v)}
+              className="text-xs text-slate-400 hover:text-sky-300 flex items-center gap-1"
+            >
+              {audibleAlerts ? <Volume2 size={13} className="text-emerald-400" /> : <VolumeX size={13} />}
+              {audibleAlerts ? 'Alert chime on' : 'Alert chime muted'}
+            </button>
+          }
+        >
+          <p className="text-xs text-slate-400 mb-3">
+            Speak or type to assign a task popup on the user&apos;s laptop (web notification only, no OS actions) or switch user web tabs across laptops.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={adminVoice.listening ? adminVoice.stop : adminVoice.start}
+              disabled={!speechSupported()}
+              className={adminVoice.listening ? 'btn-danger' : 'btn-primary'}
+            >
+              {adminVoice.listening ? <MicOff size={15} /> : <Mic size={15} />}
+              {adminVoice.listening ? 'Stop Mic' : 'Speak Command'}
+            </button>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!adminVoiceInput.trim()) return;
+                const cmd = adminVoiceInput;
+                setAdminVoiceInput('');
+                executeAdminVoice(cmd);
+              }}
+              className="flex-1 min-w-[220px] flex gap-2"
+            >
+              <input
+                className="input-field flex-1"
+                value={adminVoiceInput}
+                onChange={(e) => setAdminVoiceInput(e.target.value)}
+                placeholder='e.g. "Assign task Check patient Ward 2" or "Switch user tab"'
+              />
+              <button type="submit" className="btn-secondary" disabled={!adminVoiceInput.trim()}>
+                <Send size={14} /> Send
+              </button>
+            </form>
+          </div>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {['Assign task Check Ward 3 water', 'Switch user tab', 'Previous tab', 'Send reminder'].map((phrase) => (
+              <button
+                key={phrase}
+                type="button"
+                onClick={() => executeAdminVoice(phrase)}
+                className="text-xs bg-navy-800 hover:bg-navy-700 border border-navy-600 rounded-full px-3 py-1 text-slate-300 hover:text-white"
+              >
+                “{phrase}”
+              </button>
+            ))}
+          </div>
+        </SectionCard>
+
         <div className="grid lg:grid-cols-2 gap-6">
           <SectionCard title="Latest Emergency Alerts" icon={Siren} action={<button onClick={() => setActive('alerts')} className="text-xs text-sky-400 hover:text-sky-300">View all</button>}>
             {alerts.length === 0 ? (
@@ -588,6 +740,14 @@ export function AdminDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
         )}
       </SectionCard>
     ),
+    accessibility: (
+      <AccessibilityControlPanel
+        user={user}
+        toast={toast}
+        onListeningChange={setVoiceListening}
+      />
+    ),
+    workflow: <WorkflowOverview />,
   };
 
   const activeItem = navItems.find((n) => n.id === active);
@@ -600,6 +760,7 @@ export function AdminDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
       onNavigate={setActive}
       onSignOut={onSignOut}
       notifications={notifications}
+      voiceListening={voiceListening || adminVoice.listening}
     >
       <div className="mb-6">
         <h1 className="font-display text-2xl font-bold text-white">{activeItem?.label}</h1>

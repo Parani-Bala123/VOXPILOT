@@ -10,6 +10,15 @@ export default defineConfig({
       '@': fileURLToPath(new URL('./src', import.meta.url)),
     },
   },
+  server: {
+    proxy: {
+      '/local-assistant': {
+        target: 'http://127.0.0.1:8765',
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/local-assistant/, ''),
+      },
+    },
+  },
   optimizeDeps: {
     exclude: ['lucide-react'],
   },

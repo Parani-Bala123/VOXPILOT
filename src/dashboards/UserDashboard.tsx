@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   LayoutDashboard, ClipboardList, Siren, FileWarning, Mic,
-  Loader2, CheckCircle2, Send, ListChecks, Clock,
+  Loader2, CheckCircle2, Send, ListChecks, Clock, Droplets, Accessibility,
 } from 'lucide-react';
 import type {
   AppUser,
@@ -16,6 +16,8 @@ import type {
 import { supabase } from '@/lib/supabase';
 import { timeAgo } from '@/lib/activity';
 import { raiseEmergencyAlert, reportIssue, updateTaskStatus } from '@/lib/actions';
+import { playAlertChime, subscribeRemoteBridge } from '@/lib/remoteBridge';
+import { speakReply } from '@/lib/useVoice';
 import { StatCard, SectionCard, EmptyState } from '@/components/Cards';
 import { StatusBadge } from '@/components/Badge';
 import { DashboardLayout } from '@/components/DashboardLayout';
@@ -24,10 +26,14 @@ import { ToastStack } from '@/components/Toast';
 import { useToasts } from '@/lib/toast';
 import { useNotifications } from '@/lib/notifications';
 import { VoiceControlPanel } from '@/components/VoiceControlPanel';
+import { AccessibilityControlPanel } from '@/components/AccessibilityControlPanel';
+import { TaskReminderModal } from '@/components/TaskReminderModal';
 
-type NavId = 'overview' | 'tasks' | 'voice' | 'reports';
+type NavId = 'overview' | 'tasks' | 'voice' | 'reports' | 'accessibility';
+const TAB_ORDER: NavId[] = ['overview', 'tasks', 'voice', 'reports', 'accessibility'];
 
 const EMERGENCY_PRESETS = [
+  'Need water — patient service request',
   'Medical emergency',
   'Equipment injury',
   'Fire or smoke hazard',
@@ -45,6 +51,7 @@ export function UserDashboard({ user, onSignOut }: { user: AppUser; onSignOut: (
   const [myReports, setMyReports] = useState<IssueReport[]>([]);
   const [loading, setLoading] = useState(true);
   const [taskFilter, setTaskFilter] = useState<'all' | TaskStatus>('all');
+  const [reminderTask, setReminderTask] = useState<Task | null>(null);
 
   const [sosLocation, setSosLocation] = useState('');
   const [sosMessage, setSosMessage] = useState('Emergency help requested');
@@ -75,6 +82,9 @@ export function UserDashboard({ user, onSignOut }: { user: AppUser; onSignOut: (
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'tasks', filter: `assigned_to=eq.${user.id}` }, (payload) => {
         const created = payload.new as Task;
         loadAll();
+        setReminderTask(created);
+        playAlertChime('task');
+        speakReply(`New task assigned: ${created.title}`);
         toast.push('info', `New task assigned: ${created.title}`);
         notifications.notify({
           id: `user-task-new-${created.id}`,
@@ -118,16 +128,63 @@ export function UserDashboard({ user, onSignOut }: { user: AppUser; onSignOut: (
     };
   }, [loadAll, notifications, toast, user.id]);
 
+  // Listen for cross-laptop Admin web-UI actions (tab switching / reminders; no OS actions).
+  useEffect(() => {
+    return subscribeRemoteBridge({
+      onAdminWebAction: (payload) => {
+        if (payload.action === 'NEXT_TAB') {
+          setActive((prev) => TAB_ORDER[(TAB_ORDER.indexOf(prev) + 1) % TAB_ORDER.length]);
+          playAlertChime('action');
+          toast.push('info', `${payload.adminName} switched tab on your web dashboard.`);
+        } else if (payload.action === 'PREV_TAB') {
+          setActive((prev) => TAB_ORDER[(TAB_ORDER.indexOf(prev) - 1 + TAB_ORDER.length) % TAB_ORDER.length]);
+          playAlertChime('action');
+          toast.push('info', `${payload.adminName} switched to previous tab.`);
+        } else if (payload.action === 'CLOSE_TAB') {
+          setReminderTask(null);
+          setActive('overview');
+          toast.push('info', `${payload.adminName} closed the active view.`);
+        } else if (payload.action === 'REMINDER_PING') {
+          playAlertChime('task');
+          toast.push('warning', `Reminder from ${payload.adminName}: please check your assigned tasks.`);
+          notifications.notify({
+            title: `Reminder from ${payload.adminName}`,
+            detail: payload.detail ?? 'Please check your assigned tasks.',
+            tone: 'warning',
+            targetTab: 'tasks',
+          });
+        }
+      },
+    });
+  }, [notifications, toast]);
+
   async function handleSos(e: React.FormEvent) {
     e.preventDefault();
     setSosSending(true);
     try {
       await raiseEmergencyAlert(user, sosLocation, sosMessage);
       setSosLocation('');
-      toast.push('warning', 'Emergency alert sent. The admin has been notified.');
+      toast.push('warning', 'Alert sent. The admin has been notified immediately.');
       loadAll();
     } catch (err) {
       toast.push('error', err instanceof Error ? err.message : 'Could not send the alert.');
+    } finally {
+      setSosSending(false);
+    }
+  }
+
+  async function handleQuickWaterRequest() {
+    setSosSending(true);
+    try {
+      await raiseEmergencyAlert(
+        user,
+        sosLocation.trim() || 'Patient Bedside / Ward',
+        'Patient requested water & bedside assistance',
+      );
+      toast.push('warning', 'Water request alert sent to the Admin laptop immediately.');
+      loadAll();
+    } catch (err) {
+      toast.push('error', err instanceof Error ? err.message : 'Could not send the water request.');
     } finally {
       setSosSending(false);
     }
@@ -168,6 +225,7 @@ export function UserDashboard({ user, onSignOut }: { user: AppUser; onSignOut: (
       { id: 'tasks', label: 'My Tasks', icon: ClipboardList, badge: pendingCount },
       { id: 'voice', label: 'Voice Control', icon: Mic },
       { id: 'reports', label: 'Report Issue', icon: FileWarning },
+      { id: 'accessibility', label: 'Own System Control', icon: Accessibility },
     ],
     [pendingCount],
   );
@@ -187,7 +245,7 @@ export function UserDashboard({ user, onSignOut }: { user: AppUser; onSignOut: (
           <StatCard icon={Siren} label="Active Alerts" value={activeAlertsCount} accent="bg-red-500/20 text-red-400" hint="SOS available 24/7" />
         </div>
 
-        <SectionCard title="Quick Emergency (SOS)" icon={Siren}>
+        <SectionCard title="Quick Emergency & Patient Service (SOS)" icon={Siren}>
           <form onSubmit={handleSos} className="space-y-3">
             <div className="grid sm:grid-cols-2 gap-3">
               <input
@@ -200,7 +258,7 @@ export function UserDashboard({ user, onSignOut }: { user: AppUser; onSignOut: (
                 className="input-field"
                 value={sosMessage}
                 onChange={(e) => setSosMessage(e.target.value)}
-                placeholder="Emergency details"
+                placeholder="Emergency or assistance details"
               />
             </div>
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -220,14 +278,24 @@ export function UserDashboard({ user, onSignOut }: { user: AppUser; onSignOut: (
                   </button>
                 ))}
               </div>
-              <button type="submit" className="btn-danger !px-6" disabled={sosSending}>
-                {sosSending ? <Loader2 size={16} className="animate-spin" /> : <Siren size={16} />}
-                Send SOS
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleQuickWaterRequest}
+                  className="btn-secondary !px-4"
+                  disabled={sosSending}
+                >
+                  <Droplets size={16} className="text-sky-400" /> Need Water
+                </button>
+                <button type="submit" className="btn-danger !px-6" disabled={sosSending}>
+                  {sosSending ? <Loader2 size={16} className="animate-spin" /> : <Siren size={16} />}
+                  Send SOS
+                </button>
+              </div>
             </div>
           </form>
           <p className="text-xs text-slate-500 mt-2">
-            The admin is alerted immediately and updates below as soon as your alert is acknowledged or resolved.
+            The admin laptop is alerted immediately with a chime and updates below as soon as your alert is acknowledged or resolved.
           </p>
         </SectionCard>
 
@@ -410,6 +478,13 @@ export function UserDashboard({ user, onSignOut }: { user: AppUser; onSignOut: (
         </SectionCard>
       </div>
     ),
+    accessibility: (
+      <AccessibilityControlPanel
+        user={user}
+        toast={toast}
+        onListeningChange={setVoiceListening}
+      />
+    ),
   };
 
   const activeItem = navItems.find((n) => n.id === active);
@@ -429,6 +504,12 @@ export function UserDashboard({ user, onSignOut }: { user: AppUser; onSignOut: (
         <p className="text-sm text-slate-400 mt-0.5">Speak or type — VOXACT turns it into action</p>
       </div>
       {content[active]}
+      <TaskReminderModal
+        task={reminderTask}
+        onStart={(t) => handleTaskStatus(t, 'in_progress')}
+        onComplete={(t) => handleTaskStatus(t, 'completed')}
+        onDismiss={() => setReminderTask(null)}
+      />
       <ToastStack toasts={toasts} dismiss={toast.dismiss} />
     </DashboardLayout>
   );

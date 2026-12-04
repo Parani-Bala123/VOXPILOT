@@ -2,11 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   LayoutDashboard, MonitorSmartphone, ClipboardList, Check, X, MonitorSpeaker,
   ShieldCheck, Clock, CheckCircle2, Loader2, XCircle, Plus, RefreshCw,
+  KeyRound, Mic, MicOff, Send, Gamepad2, ArrowRight, ArrowLeft, XSquare,
+  Volume2, Volume1, Accessibility,
 } from 'lucide-react';
 import type { ActionRequest, AppUser, DeviceCommand, Task } from '@/lib/types';
 import { supabase } from '@/lib/supabase';
-import { timeAgo } from '@/lib/activity';
-import { createTask, decideActionRequest, fetchDeviceCommands } from '@/lib/actions';
+import { logActivity, timeAgo } from '@/lib/activity';
+import { createTask, decideActionRequest, fetchDeviceCommands, sendVolumeCommand } from '@/lib/actions';
+import { parseParentalRemoteCommand } from '@/lib/commands';
+import { sendParentRemoteCommand, verifyChildSecurityCode } from '@/lib/remoteBridge';
+import { speechSupported, useVoice } from '@/lib/useVoice';
 import { StatCard, SectionCard, EmptyState } from '@/components/Cards';
 import { StatusBadge } from '@/components/Badge';
 import { DashboardLayout } from '@/components/DashboardLayout';
@@ -15,8 +20,9 @@ import { ToastStack } from '@/components/Toast';
 import { useToasts } from '@/lib/toast';
 import { useNotifications } from '@/lib/notifications';
 import { DEFAULT_DEVICE_ID, VoiceControlPanel } from '@/components/VoiceControlPanel';
+import { AccessibilityControlPanel } from '@/components/AccessibilityControlPanel';
 
-type NavId = 'overview' | 'requests' | 'device';
+type NavId = 'overview' | 'requests' | 'device' | 'accessibility';
 
 const ACTION_LABELS: Record<ActionRequest['action'], string> = {
   extra_screen_time: 'Extra screen time',
@@ -42,6 +48,12 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
   const [activityTitle, setActivityTitle] = useState('');
   const [activityDesc, setActivityDesc] = useState('');
   const [creatingActivity, setCreatingActivity] = useState(false);
+
+  // Paired two-laptop Parental Control via Child's login Security Code
+  const [securityCodeInput, setSecurityCodeInput] = useState('');
+  const [verifyingCode, setVerifyingCode] = useState(false);
+  const [pairedChild, setPairedChild] = useState<{ code: string; name: string } | null>(null);
+  const [remoteVoiceInput, setRemoteVoiceInput] = useState('');
 
   const loadCommands = useCallback(async () => {
     try {
@@ -126,6 +138,55 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
     };
   }, [loadAll, notifications, toast]);
 
+  async function handlePairChild(e: React.FormEvent) {
+    e.preventDefault();
+    setVerifyingCode(true);
+    const result = await verifyChildSecurityCode(securityCodeInput, user.name);
+    setVerifyingCode(false);
+    if (!result.valid) {
+      toast.push('error', result.reason ?? 'Could not verify the Child security code.');
+      return;
+    }
+    const cleanCode = securityCodeInput.trim();
+    setPairedChild({ code: cleanCode, name: result.childName ?? 'Sam Child' });
+    toast.push('success', `Paired securely with ${result.childName ?? 'Child device'}.`);
+    await logActivity(user.name, 'Child device paired', `Verified session security code for ${result.childName ?? 'Child'}`);
+  }
+
+  const executeParentalRemote = useCallback(
+    async (text: string) => {
+      if (!pairedChild) {
+        toast.push('error', 'Enter and verify the Child login Security Code first.');
+        return;
+      }
+      const parsed = parseParentalRemoteCommand(text);
+      if (!parsed.valid || !parsed.action) {
+        toast.push('error', parsed.reply);
+        return;
+      }
+      try {
+        if (parsed.action === 'VOLUME_UP' || parsed.action === 'VOLUME_DOWN') {
+          await sendVolumeCommand(user, parsed.action, DEFAULT_DEVICE_ID);
+          loadCommands();
+        } else {
+          await sendParentRemoteCommand({
+            securityCode: pairedChild.code,
+            action: parsed.action,
+            parentName: user.name,
+            sentAt: new Date().toISOString(),
+          });
+          await logActivity(user.name, `Parental remote: ${parsed.action}`, `Target: ${pairedChild.name}`);
+        }
+        toast.push('success', parsed.reply);
+      } catch (err) {
+        toast.push('error', err instanceof Error ? err.message : 'Remote command failed.');
+      }
+    },
+    [loadCommands, pairedChild, toast, user],
+  );
+
+  const parentRemoteVoice = useVoice({ continuous: false, onFinalTranscript: executeParentalRemote });
+
   async function decide(request: ActionRequest, status: 'approved' | 'denied') {
     try {
       const label = ACTION_LABELS[request.action] ?? request.action;
@@ -176,9 +237,117 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
     () => [
       { id: 'overview', label: 'Overview', icon: LayoutDashboard },
       { id: 'requests', label: 'Action Requests', icon: ClipboardList, badge: pendingCount },
-      { id: 'device', label: 'Device Status', icon: MonitorSmartphone },
+      { id: 'device', label: 'Device & Remote Control', icon: MonitorSmartphone },
+      { id: 'accessibility', label: 'Own System Control', icon: Accessibility },
     ],
     [pendingCount],
+  );
+
+  const pairingControlCard = (
+    <SectionCard
+      title="Paired Child Remote Control (Security Code)"
+      icon={KeyRound}
+      action={
+        pairedChild ? (
+          <span className="text-xs text-emerald-400 font-medium flex items-center gap-1">
+            <ShieldCheck size={14} /> Paired with {pairedChild.name}
+          </span>
+        ) : undefined
+      }
+    >
+      {!pairedChild ? (
+        <form onSubmit={handlePairChild} className="space-y-3">
+          <p className="text-xs text-slate-400 leading-relaxed">
+            Ask your child for the 6-digit Security Code generated on their dashboard at login. Once verified, you can close gaming sessions, switch tabs, or adjust volume on their device by voice.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <input
+              className="input-field max-w-[200px] tracking-widest font-mono text-center"
+              value={securityCodeInput}
+              onChange={(e) => setSecurityCodeInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              placeholder="6-digit code"
+              maxLength={6}
+              required
+            />
+            <button type="submit" className="btn-primary" disabled={verifyingCode || securityCodeInput.length !== 6}>
+              {verifyingCode ? <Loader2 size={15} className="animate-spin" /> : <KeyRound size={15} />}
+              Verify & Pair
+            </button>
+          </div>
+        </form>
+      ) : (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3">
+            <p className="text-xs text-emerald-200">
+              Verified Security Code <code className="font-mono font-bold">{pairedChild.code}</code> — voice commands act on <strong>{pairedChild.name}</strong>&apos;s device.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setPairedChild(null);
+                setSecurityCodeInput('');
+              }}
+              className="text-xs text-slate-300 hover:text-white underline"
+            >
+              Unpair
+            </button>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={parentRemoteVoice.listening ? parentRemoteVoice.stop : parentRemoteVoice.start}
+              disabled={!speechSupported()}
+              className={parentRemoteVoice.listening ? 'btn-danger' : 'btn-primary'}
+            >
+              {parentRemoteVoice.listening ? <MicOff size={15} /> : <Mic size={15} />}
+              {parentRemoteVoice.listening ? 'Stop Mic' : 'Voice Command to Child'}
+            </button>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!remoteVoiceInput.trim()) return;
+                const cmd = remoteVoiceInput;
+                setRemoteVoiceInput('');
+                executeParentalRemote(cmd);
+              }}
+              className="flex-1 min-w-[200px] flex gap-2"
+            >
+              <input
+                className="input-field flex-1"
+                value={remoteVoiceInput}
+                onChange={(e) => setRemoteVoiceInput(e.target.value)}
+                placeholder='Say or type: "Close game", "Next tab", "Volume down"'
+              />
+              <button type="submit" className="btn-secondary" disabled={!remoteVoiceInput.trim()}>
+                <Send size={14} /> Run
+              </button>
+            </form>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+            <button type="button" className="btn-danger !py-2.5 text-xs" onClick={() => executeParentalRemote('Close game')}>
+              <Gamepad2 size={14} /> Close Gaming App
+            </button>
+            <button type="button" className="btn-secondary !py-2.5 text-xs" onClick={() => executeParentalRemote('Next tab')}>
+              <ArrowRight size={14} /> Next Tab
+            </button>
+            <button type="button" className="btn-secondary !py-2.5 text-xs" onClick={() => executeParentalRemote('Previous tab')}>
+              <ArrowLeft size={14} /> Previous Tab
+            </button>
+            <button type="button" className="btn-secondary !py-2.5 text-xs" onClick={() => executeParentalRemote('Close tab')}>
+              <XSquare size={14} /> Close Tab
+            </button>
+            <button type="button" className="btn-secondary !py-2.5 text-xs" onClick={() => executeParentalRemote('Volume up')}>
+              <Volume2 size={14} /> Volume Up
+            </button>
+            <button type="button" className="btn-secondary !py-2.5 text-xs" onClick={() => executeParentalRemote('Volume down')}>
+              <Volume1 size={14} /> Volume Down
+            </button>
+          </div>
+        </div>
+      )}
+    </SectionCard>
   );
 
   const content = {
@@ -187,9 +356,12 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <StatCard icon={ClipboardList} label="Pending Requests" value={pendingCount} accent="bg-amber-500/20 text-amber-400" hint="Waiting for your decision" />
           <StatCard icon={CheckCircle2} label="Approved" value={requests.filter((r) => r.status === 'approved').length} accent="bg-emerald-500/20 text-emerald-400" />
-          <StatCard icon={MonitorSmartphone} label="Child Device" value={deviceOnline ? 'Active' : 'Idle'} accent="bg-sky-600/20 text-sky-400" hint={lastCommand ? `Last seen ${timeAgo(lastCommand.acknowledged_at ?? lastCommand.created_at)}` : 'No recent commands'} />
-          <StatCard icon={ShieldCheck} label="Safety Mode" value="On" accent="bg-emerald-500/20 text-emerald-400" hint="Volume control only" />
+          <StatCard icon={MonitorSmartphone} label="Child Device" value={pairedChild ? 'Paired' : deviceOnline ? 'Active' : 'Idle'} accent="bg-sky-600/20 text-sky-400" hint={lastCommand ? `Last seen ${timeAgo(lastCommand.acknowledged_at ?? lastCommand.created_at)}` : 'Enter security code'} />
+          <StatCard icon={ShieldCheck} label="Safety Mode" value="On" accent="bg-emerald-500/20 text-emerald-400" hint="Security-code verified" />
         </div>
+
+        {pairingControlCard}
+
         <SectionCard
           title="Child Activities"
           icon={ClipboardList}
@@ -253,7 +425,7 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
       <SectionCard title="Authorized-Action Requests" icon={ClipboardList}>
         <p className="text-sm text-slate-400 mb-4">
           Requests your child submitted from their device. Approving or denying only changes the
-          request status — no hidden device actions are performed.
+          request status — remote actions require the child&apos;s Security Code.
         </p>
         {loading ? (
           <EmptyState icon={Loader2} text="Loading…" />
@@ -296,6 +468,8 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
     ),
     device: (
       <div className="space-y-6">
+        {pairingControlCard}
+
         <SectionCard
           title="Child Device Status"
           icon={MonitorSmartphone}
@@ -320,8 +494,7 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
           </div>
           <p className="text-xs text-slate-500 mt-3 flex items-center gap-1.5">
             <ShieldCheck size={12} className="text-emerald-400" />
-            Parental safety mode: only explicit volume up/down commands can reach this device. No other
-            remote actions are permitted.
+            Parental safety mode: volume commands and paired session controls are explicit and visible.
           </p>
         </SectionCard>
 
@@ -362,6 +535,13 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
         />
       </div>
     ),
+    accessibility: (
+      <AccessibilityControlPanel
+        user={user}
+        toast={toast}
+        onListeningChange={setVoiceListening}
+      />
+    ),
   };
 
   const activeItem = navItems.find((n) => n.id === active);
@@ -374,7 +554,7 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
       onNavigate={setActive}
       onSignOut={onSignOut}
       notifications={notifications}
-      voiceListening={voiceListening}
+      voiceListening={voiceListening || parentRemoteVoice.listening}
     >
       <div className="mb-6">
         <h1 className="font-display text-2xl font-bold text-white">{activeItem?.label}</h1>
