@@ -6,7 +6,9 @@ import {
 import type { ActionRequest, AppUser, Task, TaskStatus } from '@/lib/types';
 import { supabase } from '@/lib/supabase';
 import { timeAgo } from '@/lib/activity';
-import { createActionRequest, updateTaskStatus } from '@/lib/actions';
+import { createActionRequest, sendVolumeCommand, updateTaskStatus } from '@/lib/actions';
+import type { JarvisPrediction } from '@/lib/aiPredictor';
+import type { AccessibilityAction } from '@/lib/commands';
 import { useLanguage } from '@/lib/languageStore';
 import {
   LocalAgentOfflineError,
@@ -24,7 +26,8 @@ import type { NavItem } from '@/components/DashboardLayout';
 import { ToastStack } from '@/components/Toast';
 import { useToasts } from '@/lib/toast';
 import { useNotifications } from '@/lib/notifications';
-import { VoiceControlPanel } from '@/components/VoiceControlPanel';
+import { JarvisAssistantCard } from '@/components/JarvisAssistantCard';
+import { DEFAULT_DEVICE_ID, VoiceControlPanel } from '@/components/VoiceControlPanel';
 import { AccessibilityControlPanel } from '@/components/AccessibilityControlPanel';
 import { TaskReminderModal } from '@/components/TaskReminderModal';
 
@@ -220,6 +223,39 @@ export function ChildDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
   const volumeEnabledByParent = latestVolumePermission?.status === 'approved';
   const volumeRequestPending = latestVolumePermission?.status === 'pending';
 
+  const handleJarvisChild = useCallback(
+    async (prediction: JarvisPrediction) => {
+      if ((prediction.intent === 'volume_up' || prediction.intent === 'volume_down') && !volumeEnabledByParent) {
+        toast.push('warning', 'Volume control requires parent approval first. Click "Ask Parent" below.');
+        return;
+      }
+      const actionMap: Partial<Record<JarvisPrediction['intent'], AccessibilityAction>> = {
+        volume_up: 'VOLUME_UP',
+        volume_down: 'VOLUME_DOWN',
+        brightness_up: 'BRIGHTNESS_UP',
+        brightness_down: 'BRIGHTNESS_DOWN',
+        next_tab: 'NEXT_TAB',
+        prev_tab: 'PREV_TAB',
+        close_tab: 'CLOSE_TAB',
+        create_folder: 'CREATE_FOLDER',
+      };
+      const act = actionMap[prediction.intent];
+      if (!act) return;
+      try {
+        const res = await executeLocalAccessibilityAction(act, prediction.folderName);
+        toast.push('success', res.message);
+      } catch (err) {
+        if (err instanceof LocalAgentOfflineError && (act === 'VOLUME_UP' || act === 'VOLUME_DOWN')) {
+          await sendVolumeCommand(user, act, DEFAULT_DEVICE_ID);
+          toast.push('info', prediction.reply);
+        } else {
+          toast.push('warning', err instanceof Error ? err.message : 'Run local_assistant.py on this device for OS control.');
+        }
+      }
+    },
+    [toast, user, volumeEnabledByParent],
+  );
+
   const navItems: NavItem<NavId>[] = useMemo(
     () => [
       { id: 'overview', label: copy.overview, icon: LayoutDashboard },
@@ -268,6 +304,17 @@ export function ChildDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
             </div>
           </div>
         </SectionCard>
+
+        <JarvisAssistantCard
+          user={user}
+          toast={toast}
+          title="Jarvis Helper (Kid-Safe Mode)"
+          subtitle="Speak in English, Tamil, or Tanglish to control your screen brightness, browser tabs, or study folders safely."
+          placeholder='Try: "Too dark, make it brighter", "Create folder Homework", "Next browser tab"'
+          examples={['Make screen brighter', 'Next browser tab', 'Create folder Homework']}
+          onExecutePrediction={handleJarvisChild}
+          onListeningChange={setVoiceListening}
+        />
 
         {/* Child Game & App Zone */}
         <SectionCard

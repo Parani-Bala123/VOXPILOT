@@ -15,7 +15,9 @@ import type {
 } from '@/lib/types';
 import { supabase } from '@/lib/supabase';
 import { timeAgo } from '@/lib/activity';
-import { raiseEmergencyAlert, reportIssue, updateTaskStatus } from '@/lib/actions';
+import { raiseEmergencyAlert, reportIssue, sendVolumeCommand, updateTaskStatus } from '@/lib/actions';
+import type { JarvisPrediction } from '@/lib/aiPredictor';
+import type { AccessibilityAction } from '@/lib/commands';
 import { useLanguage } from '@/lib/languageStore';
 import {
   LocalAgentOfflineError,
@@ -31,7 +33,8 @@ import type { NavItem } from '@/components/DashboardLayout';
 import { ToastStack } from '@/components/Toast';
 import { useToasts } from '@/lib/toast';
 import { useNotifications } from '@/lib/notifications';
-import { VoiceControlPanel } from '@/components/VoiceControlPanel';
+import { JarvisAssistantCard } from '@/components/JarvisAssistantCard';
+import { DEFAULT_DEVICE_ID, VoiceControlPanel } from '@/components/VoiceControlPanel';
 import { AccessibilityControlPanel } from '@/components/AccessibilityControlPanel';
 import { TaskReminderModal } from '@/components/TaskReminderModal';
 
@@ -222,6 +225,71 @@ export function UserDashboard({ user, onSignOut }: { user: AppUser; onSignOut: (
     }
   }
 
+  const handleJarvisUser = useCallback(
+    async (prediction: JarvisPrediction, rawText: string) => {
+      if (prediction.intent === 'help') {
+        await raiseEmergencyAlert(user, sosLocation || 'Voice command — current location', rawText);
+        toast.push('warning', prediction.reply);
+        loadAll();
+        return;
+      }
+      if (prediction.intent === 'need_water') {
+        await raiseEmergencyAlert(user, sosLocation || 'Patient bedside / current location', `Service request: ${rawText}`);
+        toast.push('warning', prediction.reply);
+        loadAll();
+        return;
+      }
+      if (prediction.intent === 'machine_failure') {
+        await reportIssue(user, {
+          category: 'machine_failure',
+          domain: user.domain === 'construction' ? 'construction' : 'industry',
+          description: `Machine failure reported via Jarvis AI: "${rawText}"`,
+          severity: 'high',
+        });
+        toast.push('success', prediction.reply);
+        loadAll();
+        return;
+      }
+      if (prediction.intent === 'construction_hazard') {
+        await reportIssue(user, {
+          category: 'safety_hazard',
+          domain: 'construction',
+          description: `Workplace hazard reported via Jarvis AI: "${rawText}"`,
+          severity: 'high',
+        });
+        toast.push('success', prediction.reply);
+        loadAll();
+        return;
+      }
+
+      const localMap: Partial<Record<JarvisPrediction['intent'], AccessibilityAction>> = {
+        volume_up: 'VOLUME_UP',
+        volume_down: 'VOLUME_DOWN',
+        brightness_up: 'BRIGHTNESS_UP',
+        brightness_down: 'BRIGHTNESS_DOWN',
+        next_tab: 'NEXT_TAB',
+        prev_tab: 'PREV_TAB',
+        close_tab: 'CLOSE_TAB',
+        create_folder: 'CREATE_FOLDER',
+      };
+      const localAction = localMap[prediction.intent];
+      if (!localAction) return;
+
+      try {
+        const res = await executeLocalAccessibilityAction(localAction, prediction.folderName);
+        toast.push('success', res.message);
+      } catch (err) {
+        if (err instanceof LocalAgentOfflineError && (localAction === 'VOLUME_UP' || localAction === 'VOLUME_DOWN')) {
+          await sendVolumeCommand(user, localAction, DEFAULT_DEVICE_ID);
+          toast.push('info', prediction.reply);
+        } else {
+          toast.push('warning', err instanceof Error ? err.message : 'Start local_assistant.py for OS control.');
+        }
+      }
+    },
+    [loadAll, sosLocation, toast, user],
+  );
+
   const pendingCount = tasks.filter((t) => t.status !== 'completed').length;
   const completedCount = tasks.length - pendingCount;
   const activeAlertsCount = myAlerts.filter((a) => a.status !== 'resolved').length;
@@ -251,6 +319,17 @@ export function UserDashboard({ user, onSignOut }: { user: AppUser; onSignOut: (
           <StatCard icon={CheckCircle2} label="Completed" value={completedCount} accent="bg-emerald-500/20 text-emerald-300" />
           <StatCard icon={Siren} label="Active Alerts" value={activeAlertsCount} accent="bg-rose-500/20 text-rose-300" hint="SOS available 24/7" />
         </div>
+
+        <JarvisAssistantCard
+          user={user}
+          toast={toast}
+          title="VOXACT Jarvis — Field & Bedside AI"
+          subtitle="Speak naturally in English, Tamil, or Tanglish for water, SOS, machine/hazard reports, or controlling your laptop."
+          placeholder='e.g. "I am thirsty, bring water", "It is too dark", "Machine odanjuduchu", "Next browser tab"'
+          examples={['Need water please', 'Too dark, increase brightness', 'Machine broken in line 2', 'Create folder Field_Logs']}
+          onExecutePrediction={handleJarvisUser}
+          onListeningChange={setVoiceListening}
+        />
 
         <SectionCard title="Quick Emergency & Patient Service (SOS)" icon={Siren}>
           <form onSubmit={handleSos} className="space-y-3">

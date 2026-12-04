@@ -6,7 +6,10 @@ import {
 import type { AppUser, CommandType, DeviceCommand } from '@/lib/types';
 import { timeAgo } from '@/lib/activity';
 import { speakReply, speechSupported, useVoice } from '@/lib/useVoice';
-import { parseCommand, phrasesForRole } from '@/lib/commands';
+import { phrasesForRole } from '@/lib/commands';
+import { predictWithJarvisAI } from '@/lib/aiPredictor';
+import type { AccessibilityAction } from '@/lib/commands';
+import { executeLocalAccessibilityAction } from '@/lib/remoteBridge';
 import { useLanguage } from '@/lib/languageStore';
 import {
   fetchDeviceCommands,
@@ -83,15 +86,13 @@ export function VoiceControlPanel({
 
   const executeIntent = useCallback(
     async (heard: string) => {
-      const parsed = parseCommand(heard, user.role);
-      const nluInfo =
-        parsed.detectedLanguage && parsed.confidence
-          ? ` [${parsed.detectedLanguage.toUpperCase()} · ${Math.round(parsed.confidence * 100)}%]`
-          : '';
+      const predicted = await predictWithJarvisAI(heard, user.role);
+      const engineLabel = predicted.engine === 'local-nlu' ? 'NLU' : predicted.engine.toUpperCase();
+      const nluInfo = ` [${engineLabel} · ${predicted.detectedLanguage.toUpperCase()} · ${Math.round(predicted.confidence * 100)}%]`;
       const record: CommandRecord = {
         id: Date.now() + Math.random(),
         heard,
-        label: `${parsed.label}${nluInfo}`,
+        label: `${predicted.intent.replace(/_/g, ' ')}${nluInfo}`,
         status: 'unknown',
         detail: '',
         time: new Date().toISOString(),
@@ -99,19 +100,23 @@ export function VoiceControlPanel({
       const cleanDeviceId = targetDeviceId.trim() || DEFAULT_DEVICE_ID;
 
       try {
-        if (parsed.intent === 'help') {
+        if (!predicted.authorized) {
+          record.status = 'failed';
+          record.detail = predicted.reasoning;
+          toast.push('error', predicted.reply);
+        } else if (predicted.intent === 'help') {
           await raiseEmergencyAlert(user, 'Voice command — current location', heard);
           record.status = 'sent';
           record.detail = 'Emergency alert raised';
-          toast.push('warning', parsed.reply);
+          toast.push('warning', predicted.reply);
           onActionSuccess?.();
-        } else if (parsed.intent === 'need_water') {
+        } else if (predicted.intent === 'need_water') {
           await raiseEmergencyAlert(user, 'Patient bedside / current location', `Service request: ${heard}`);
           record.status = 'sent';
           record.detail = 'Water / service alert sent to admin';
-          toast.push('warning', parsed.reply);
+          toast.push('warning', predicted.reply);
           onActionSuccess?.();
-        } else if (parsed.intent === 'machine_failure') {
+        } else if (predicted.intent === 'machine_failure') {
           await reportIssue(user, {
             category: 'machine_failure',
             domain: user.domain === 'construction' ? 'construction' : 'industry',
@@ -120,9 +125,9 @@ export function VoiceControlPanel({
           });
           record.status = 'sent';
           record.detail = 'Issue report filed';
-          toast.push('success', parsed.reply);
+          toast.push('success', predicted.reply);
           onActionSuccess?.();
-        } else if (parsed.intent === 'construction_hazard') {
+        } else if (predicted.intent === 'construction_hazard') {
           await reportIssue(user, {
             category: 'safety_hazard',
             domain: 'construction',
@@ -131,23 +136,40 @@ export function VoiceControlPanel({
           });
           record.status = 'sent';
           record.detail = 'Issue report filed';
-          toast.push('success', parsed.reply);
+          toast.push('success', predicted.reply);
           onActionSuccess?.();
-        } else if (parsed.commandType) {
-          await sendVolumeCommand(user, parsed.commandType, cleanDeviceId);
+        } else if (predicted.intent === 'volume_up' || predicted.intent === 'volume_down') {
+          const cmdType: CommandType = predicted.intent === 'volume_up' ? 'VOLUME_UP' : 'VOLUME_DOWN';
+          await sendVolumeCommand(user, cmdType, cleanDeviceId);
           record.status = 'sent';
           record.detail = `Sent to ${cleanDeviceId}`;
-          toast.push('info', parsed.reply);
+          toast.push('info', predicted.reply);
           loadDeviceCommands();
           onActionSuccess?.();
         } else {
-          record.status = 'failed';
-          record.detail = 'Not an approved command';
-          toast.push('error', parsed.reply);
+          const localMap: Partial<Record<typeof predicted.intent, AccessibilityAction>> = {
+            brightness_up: 'BRIGHTNESS_UP',
+            brightness_down: 'BRIGHTNESS_DOWN',
+            next_tab: 'NEXT_TAB',
+            prev_tab: 'PREV_TAB',
+            close_tab: 'CLOSE_TAB',
+            create_folder: 'CREATE_FOLDER',
+          };
+          const localAction = localMap[predicted.intent];
+          if (localAction) {
+            const res = await executeLocalAccessibilityAction(localAction, predicted.folderName);
+            record.status = 'sent';
+            record.detail = res.message;
+            toast.push('success', res.message);
+          } else {
+            record.status = 'failed';
+            record.detail = 'Not an approved command';
+            toast.push('error', predicted.reply);
+          }
         }
 
         if (voiceFeedback) {
-          speakReply(parsed.reply);
+          speakReply(predicted.reply);
         }
       } catch (err) {
         record.status = 'failed';

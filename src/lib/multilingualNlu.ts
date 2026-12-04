@@ -245,6 +245,25 @@ export function predictMultilingualIntent(text: string): NluPrediction {
 
   const tokens = tokenize(raw);
   const c = scoreConcepts(tokens, raw.toLowerCase());
+  const lower = raw.toLowerCase();
+
+  // Conversational context hints (e.g., "too dark" -> brightness_up, "too loud" -> volume_down)
+  if (/\b(too dark|romba irutta|irutta iruku|dark screen|cannot see|kannu theriyala|இருட்டா)\b/i.test(lower)) {
+    c.BRIGHTNESS = Math.max(c.BRIGHTNESS, 0.9);
+    c.INC = Math.max(c.INC, 0.9);
+  }
+  if (/\b(too bright|glare|kannu koosuthu|அதிக வெளிச்சம்)\b/i.test(lower)) {
+    c.BRIGHTNESS = Math.max(c.BRIGHTNESS, 0.9);
+    c.DEC = Math.max(c.DEC, 0.9);
+  }
+  if (/\b(too loud|romba satham|ear hurts|சத்தம் அதிகம்)\b/i.test(lower)) {
+    c.VOLUME = Math.max(c.VOLUME, 0.9);
+    c.DEC = Math.max(c.DEC, 0.9);
+  }
+  if (/\b(cannot hear|hear properly|kekala|சத்தம் கேட்கல)\b/i.test(lower)) {
+    c.VOLUME = Math.max(c.VOLUME, 0.9);
+    c.INC = Math.max(c.INC, 0.9);
+  }
 
   const candidates: { intent: UnifiedIntent; score: number; concepts: ConceptId[] }[] = [
     {

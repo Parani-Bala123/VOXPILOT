@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   LayoutDashboard, MonitorSmartphone, ClipboardList, Check, X, MonitorSpeaker,
   ShieldCheck, Clock, CheckCircle2, Loader2, XCircle, Plus, RefreshCw,
-  KeyRound, Mic, MicOff, Send, Gamepad2, ArrowRight, ArrowLeft, XSquare,
+  KeyRound, Gamepad2, ArrowRight, ArrowLeft, XSquare,
   Volume2, Volume1, Accessibility, Sun, Moon, FolderPlus,
 } from 'lucide-react';
 import type { ActionRequest, AppUser, DeviceCommand, Task } from '@/lib/types';
@@ -10,9 +10,11 @@ import { supabase } from '@/lib/supabase';
 import { logActivity, timeAgo } from '@/lib/activity';
 import { createTask, decideActionRequest, fetchDeviceCommands } from '@/lib/actions';
 import { parseParentalRemoteCommand, sanitizeFolderName } from '@/lib/commands';
+import type { JarvisPrediction } from '@/lib/aiPredictor';
 import { useLanguage } from '@/lib/languageStore';
 import { sendParentRemoteCommand, verifyChildSecurityCode } from '@/lib/remoteBridge';
-import { speechSupported, useVoice } from '@/lib/useVoice';
+import type { ParentalRemoteAction } from '@/lib/commands';
+import { JarvisAssistantCard } from '@/components/JarvisAssistantCard';
 import { StatCard, SectionCard, EmptyState } from '@/components/Cards';
 import { StatusBadge } from '@/components/Badge';
 import { DashboardLayout } from '@/components/DashboardLayout';
@@ -36,7 +38,7 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
   const [active, setActive] = useState<NavId>('overview');
   const { toasts, toast } = useToasts();
   const notifications = useNotifications();
-  const { speechLang, copy } = useLanguage();
+  const { copy } = useLanguage();
   const [voiceListening, setVoiceListening] = useState(false);
   const initialSeededRef = useRef(false);
 
@@ -54,7 +56,6 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
   const [securityCodeInput, setSecurityCodeInput] = useState('');
   const [verifyingCode, setVerifyingCode] = useState(false);
   const [pairedChild, setPairedChild] = useState<{ code: string; name: string } | null>(null);
-  const [remoteVoiceInput, setRemoteVoiceInput] = useState('');
   const [childFolderName, setChildFolderName] = useState('Study_Notes');
 
   const loadCommands = useCallback(async () => {
@@ -155,39 +156,64 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
     await logActivity(user.name, 'Child device paired', `Verified session security code for ${result.childName ?? 'Child'}`);
   }
 
-  const executeParentalRemote = useCallback(
-    async (text: string, explicitFolderName?: string) => {
+  const dispatchPairedAction = useCallback(
+    async (action: ParentalRemoteAction, reply: string, explicitFolderName?: string) => {
       if (!pairedChild) {
         toast.push('error', 'Enter and verify the Child login Security Code first.');
         return;
       }
+      const folderName =
+        action === 'CREATE_FOLDER'
+          ? sanitizeFolderName(explicitFolderName ?? childFolderName)
+          : undefined;
+      await sendParentRemoteCommand({
+        securityCode: pairedChild.code,
+        action,
+        folderName,
+        parentName: user.name,
+        sentAt: new Date().toISOString(),
+      });
+      await logActivity(user.name, `Parental remote: ${action}`, `Target: ${pairedChild.name}${folderName ? ` (${folderName})` : ''}`);
+      toast.push('success', reply);
+    },
+    [childFolderName, pairedChild, toast, user.name],
+  );
+
+  const executeParentalRemote = useCallback(
+    async (text: string, explicitFolderName?: string) => {
       const parsed = parseParentalRemoteCommand(text);
       if (!parsed.valid || !parsed.action) {
         toast.push('error', parsed.reply);
         return;
       }
       try {
-        const folderName =
-          parsed.action === 'CREATE_FOLDER'
-            ? sanitizeFolderName(explicitFolderName ?? parsed.folderName ?? childFolderName)
-            : undefined;
-        await sendParentRemoteCommand({
-          securityCode: pairedChild.code,
-          action: parsed.action,
-          folderName,
-          parentName: user.name,
-          sentAt: new Date().toISOString(),
-        });
-        await logActivity(user.name, `Parental remote: ${parsed.action}`, `Target: ${pairedChild.name}${folderName ? ` (${folderName})` : ''}`);
-        toast.push('success', parsed.reply);
+        await dispatchPairedAction(parsed.action, parsed.reply, explicitFolderName ?? parsed.folderName);
       } catch (err) {
         toast.push('error', err instanceof Error ? err.message : 'Remote command failed.');
       }
     },
-    [childFolderName, pairedChild, toast, user.name],
+    [dispatchPairedAction, toast],
   );
 
-  const parentRemoteVoice = useVoice({ lang: speechLang, continuous: false, onFinalTranscript: executeParentalRemote });
+  const executeJarvisParent = useCallback(
+    async (prediction: JarvisPrediction) => {
+      const actionMap: Partial<Record<JarvisPrediction['intent'], ParentalRemoteAction>> = {
+        close_game: 'CLOSE_GAME_APP',
+        close_tab: 'CLOSE_TAB',
+        next_tab: 'NEXT_TAB',
+        prev_tab: 'PREV_TAB',
+        volume_up: 'VOLUME_UP',
+        volume_down: 'VOLUME_DOWN',
+        brightness_up: 'BRIGHTNESS_UP',
+        brightness_down: 'BRIGHTNESS_DOWN',
+        create_folder: 'CREATE_FOLDER',
+      };
+      const action = actionMap[prediction.intent];
+      if (!action) return;
+      await dispatchPairedAction(action, prediction.reply, prediction.folderName);
+    },
+    [dispatchPairedAction],
+  );
 
   async function decide(request: ActionRequest, status: 'approved' | 'denied') {
     try {
@@ -295,37 +321,16 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
             </button>
           </div>
 
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={parentRemoteVoice.listening ? parentRemoteVoice.stop : parentRemoteVoice.start}
-              disabled={!speechSupported()}
-              className={parentRemoteVoice.listening ? 'btn-danger' : 'btn-primary'}
-            >
-              {parentRemoteVoice.listening ? <MicOff size={15} /> : <Mic size={15} />}
-              {parentRemoteVoice.listening ? 'Stop Mic' : 'Voice Command to Partner'}
-            </button>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!remoteVoiceInput.trim()) return;
-                const cmd = remoteVoiceInput;
-                setRemoteVoiceInput('');
-                executeParentalRemote(cmd);
-              }}
-              className="flex-1 min-w-[200px] flex gap-2"
-            >
-              <input
-                className="input-field flex-1"
-                value={remoteVoiceInput}
-                onChange={(e) => setRemoteVoiceInput(e.target.value)}
-                placeholder='EN/TA/Tanglish: "Game ah moodu", "Next browser tab", "Velicham kammi", "Create folder Notes"'
-              />
-              <button type="submit" className="btn-secondary" disabled={!remoteVoiceInput.trim()}>
-                <Send size={14} /> Run
-              </button>
-            </form>
-          </div>
+          <JarvisAssistantCard
+            user={user}
+            toast={toast}
+            title="Guardian Jarvis — Child Device Control"
+            subtitle="Speak naturally in English, Tamil, or Tanglish to close gaming apps, switch/close browser tabs, adjust brightness/volume, or create folders on your child's laptop."
+            placeholder='e.g. "Close their game now", "Screen romba bright ah iruku kammi pannu", "Next browser tab"'
+            examples={['Close the gaming app', 'Velicham kammi pannu', 'Next browser tab', 'Create folder Homework']}
+            onExecutePrediction={executeJarvisParent}
+            onListeningChange={setVoiceListening}
+          />
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             <button type="button" className="btn-danger !py-2.5 text-xs" onClick={() => executeParentalRemote('Close game')}>
@@ -574,7 +579,7 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
       onNavigate={setActive}
       onSignOut={onSignOut}
       notifications={notifications}
-      voiceListening={voiceListening || parentRemoteVoice.listening}
+      voiceListening={voiceListening}
     >
       <div className="mb-6">
         <h1 className="font-display text-2xl font-bold text-white">{activeItem?.label}</h1>

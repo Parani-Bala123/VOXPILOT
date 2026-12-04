@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   LayoutDashboard, ClipboardList, Siren, FileWarning, Activity, Loader2,
   Users, ListChecks, Clock, AlertTriangle, Plus, RefreshCw, CheckCircle2, Eye,
-  Search, RotateCcw, Accessibility, Layers, Mic, MicOff, Send, Volume2, VolumeX,
+  Search, RotateCcw, Accessibility, Layers, Volume2, VolumeX,
   ArrowRight, ArrowLeft, XSquare, Sun, Moon, Volume1, FolderPlus, BellRing,
 } from 'lucide-react';
 import type {
@@ -20,11 +20,13 @@ import type {
 import { supabase } from '@/lib/supabase';
 import { logActivity, timeAgo } from '@/lib/activity';
 import { createTask, updateAlertStatus, updateIssueStatus, updateTaskStatus } from '@/lib/actions';
-import { parseAdminVoiceCommand, sanitizeFolderName } from '@/lib/commands';
+import { sanitizeFolderName } from '@/lib/commands';
+import type { JarvisPrediction } from '@/lib/aiPredictor';
 import { useLanguage } from '@/lib/languageStore';
 import { playAlertChime, sendAdminWebAction } from '@/lib/remoteBridge';
 import type { AdminWebActionPayload } from '@/lib/remoteBridge';
-import { speakReply, speechSupported, useVoice } from '@/lib/useVoice';
+import { speakReply } from '@/lib/useVoice';
+import { JarvisAssistantCard } from '@/components/JarvisAssistantCard';
 import { StatCard, SectionCard, EmptyState } from '@/components/Cards';
 import { StatusBadge } from '@/components/Badge';
 import { DashboardLayout } from '@/components/DashboardLayout';
@@ -42,11 +44,11 @@ export function AdminDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
   const [active, setActive] = useState<NavId>('overview');
   const { toasts, toast } = useToasts();
   const notifications = useNotifications();
-  const { speechLang, copy } = useLanguage();
+  const { speechLang: _unusedLang, copy } = useLanguage();
+  void _unusedLang;
   const initialSeededRef = useRef(false);
   const [voiceListening, setVoiceListening] = useState(false);
   const [audibleAlerts, setAudibleAlerts] = useState(true);
-  const [adminVoiceInput, setAdminVoiceInput] = useState('');
   const [partnerFolderName, setPartnerFolderName] = useState('Admin_Shared');
 
   const [tasks, setTasks] = useState<TaskWithUser[]>([]);
@@ -215,40 +217,44 @@ export function AdminDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
     [toast, user.name],
   );
 
-  const executeAdminVoice = useCallback(
-    async (text: string) => {
-      const parsed = parseAdminVoiceCommand(text);
-      if (!parsed.valid || !parsed.command) {
-        toast.push('error', parsed.reply);
+  const executeJarvisAdmin = useCallback(
+    async (prediction: JarvisPrediction, rawText: string) => {
+      if (prediction.intent === 'assign_task') {
+        const target = assignableUsers.find((u) => u.role === 'user') ?? assignableUsers[0];
+        if (!target) {
+          toast.push('error', 'No user account available for task assignment.');
+          return;
+        }
+        await createTask(user, {
+          title: prediction.taskTitle ?? rawText,
+          description: 'Assigned by Admin via Jarvis AI voice command.',
+          domain: taskDomain,
+          assignedTo: target.id,
+          assigneeName: target.name,
+        });
+        toast.push('success', prediction.reply);
+        loadAll();
         return;
       }
-      try {
-        if (parsed.command.kind === 'ASSIGN_TASK') {
-          const target = assignableUsers.find((u) => u.role === 'user') ?? assignableUsers[0];
-          if (!target) {
-            toast.push('error', 'No user account available for task assignment.');
-            return;
-          }
-          await createTask(user, {
-            title: parsed.command.title,
-            description: 'Assigned by Admin via voice command.',
-            domain: taskDomain,
-            assignedTo: target.id,
-            assigneeName: target.name,
-          });
-          toast.push('success', parsed.reply);
-          loadAll();
-        } else {
-          await sendPartnerAction(parsed.command.action, parsed.command.folderName, parsed.label);
-        }
-      } catch (err) {
-        toast.push('error', err instanceof Error ? err.message : 'Admin voice action failed.');
+
+      const partnerMap: Partial<Record<JarvisPrediction['intent'], AdminWebActionPayload['action']>> = {
+        next_tab: 'NEXT_TAB',
+        prev_tab: 'PREV_TAB',
+        close_tab: 'CLOSE_TAB',
+        send_reminder: 'REMINDER_PING',
+        brightness_up: 'BRIGHTNESS_UP',
+        brightness_down: 'BRIGHTNESS_DOWN',
+        volume_up: 'VOLUME_UP',
+        volume_down: 'VOLUME_DOWN',
+        create_folder: 'CREATE_FOLDER',
+      };
+      const mapped = partnerMap[prediction.intent];
+      if (mapped) {
+        await sendPartnerAction(mapped, prediction.folderName, prediction.reply);
       }
     },
     [assignableUsers, loadAll, sendPartnerAction, taskDomain, toast, user],
   );
-
-  const adminVoice = useVoice({ lang: speechLang, continuous: false, onFinalTranscript: executeAdminVoice });
 
   const stats = useMemo(() => {
     const activeAlerts = alerts.filter((a) => a.status === 'active').length;
@@ -397,10 +403,21 @@ export function AdminDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
           <StatCard icon={AlertTriangle} label="Active Alerts" value={stats.activeAlerts} accent="bg-rose-500/20 text-rose-300" hint="Awaiting response" />
         </div>
 
-        {/* Admin Multilingual Voice Dispatch & Partner Device Control */}
+        {/* Jarvis AI Command + Partner Device Control */}
+        <JarvisAssistantCard
+          user={user}
+          toast={toast}
+          title="Admin Jarvis AI Command"
+          subtitle="Speak naturally in English, Tamil, or Tanglish. Tasks create a web-only pop-up reminder on the User laptop; browser, brightness, volume & folder commands execute on the Partner device."
+          placeholder='Ask Jarvis — e.g. "Assign task Check Ward 2", "Make partner screen brighter", "Adutha tab po"'
+          examples={['Assign task Check Ward 3 water', 'Make user screen brighter', 'Next browser tab', 'Create folder Ward_Reports']}
+          onExecutePrediction={executeJarvisAdmin}
+          onListeningChange={setVoiceListening}
+        />
+
         <SectionCard
-          title="Admin Multilingual Voice & Partner Device Control"
-          icon={Mic}
+          title="Quick Partner Device Controls"
+          icon={Layers}
           action={
             <button
               type="button"
@@ -412,41 +429,6 @@ export function AdminDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
             </button>
           }
         >
-          <p className="text-xs text-slate-400 mb-3">
-            Speak in English, Tamil, or Tanglish. Tasks trigger a web-only reminder pop-up on the User laptop; browser/brightness/volume/folder actions execute on the Partner device.
-          </p>
-          <div className="flex flex-wrap gap-2 mb-4">
-            <button
-              type="button"
-              onClick={adminVoice.listening ? adminVoice.stop : adminVoice.start}
-              disabled={!speechSupported()}
-              className={adminVoice.listening ? 'btn-danger' : 'btn-primary'}
-            >
-              {adminVoice.listening ? <MicOff size={15} /> : <Mic size={15} />}
-              {adminVoice.listening ? 'Stop Mic' : 'Speak Command'}
-            </button>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!adminVoiceInput.trim()) return;
-                const cmd = adminVoiceInput;
-                setAdminVoiceInput('');
-                executeAdminVoice(cmd);
-              }}
-              className="flex-1 min-w-[220px] flex gap-2"
-            >
-              <input
-                className="input-field flex-1"
-                value={adminVoiceInput}
-                onChange={(e) => setAdminVoiceInput(e.target.value)}
-                placeholder='Try: "Assign task Ward 2 water", "Next tab", "Velicham kootu", "Create folder Ward2"'
-              />
-              <button type="submit" className="btn-secondary" disabled={!adminVoiceInput.trim()}>
-                <Send size={14} /> Run
-              </button>
-            </form>
-          </div>
-
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             <button type="button" className="btn-secondary !py-2.5 text-xs" onClick={() => sendPartnerAction('NEXT_TAB')}>
               <ArrowRight size={14} className="text-emerald-400" /> Partner Next Tab
@@ -803,7 +785,7 @@ export function AdminDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
       onNavigate={setActive}
       onSignOut={onSignOut}
       notifications={notifications}
-      voiceListening={voiceListening || adminVoice.listening}
+      voiceListening={voiceListening}
     >
       <div className="mb-6">
         <h1 className="font-display text-2xl font-bold text-white">{activeItem?.label}</h1>

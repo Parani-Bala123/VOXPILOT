@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import type { AppUser } from '@/lib/types';
 import { logActivity } from '@/lib/activity';
-import { parseAccessibilityCommand } from '@/lib/commands';
+import { predictWithJarvisAI } from '@/lib/aiPredictor';
 import type { AccessibilityAction } from '@/lib/commands';
 import { useLanguage } from '@/lib/languageStore';
 import {
@@ -136,22 +136,35 @@ export function AccessibilityControlPanel({
   const handleTranscript = useCallback(
     async (heard: string) => {
       setActiveStage(2);
-      const parsed = parseAccessibilityCommand(heard);
+      const predicted = await predictWithJarvisAI(heard, user.role);
       setActiveStage(3);
+      const engineLabel = predicted.engine === 'local-nlu' ? 'NLU' : predicted.engine.toUpperCase();
       setNluBadge(
-        `Lang: ${parsed.detectedLanguage.toUpperCase()} · Confidence: ${Math.round(parsed.confidence * 100)}% · ${parsed.label}`,
+        `${engineLabel} · ${predicted.detectedLanguage.toUpperCase()} · ${Math.round(predicted.confidence * 100)}% · ${predicted.intent.replace(/_/g, ' ')}`,
       );
-      setLastPipelineNote(`Heard "${heard}" -> ${parsed.label} (${parsed.validationNote})`);
+      setLastPipelineNote(`Heard "${heard}" -> ${predicted.reasoning}`);
 
-      if (!parsed.valid || !parsed.action) {
+      const actionMap: Partial<Record<typeof predicted.intent, AccessibilityAction>> = {
+        volume_up: 'VOLUME_UP',
+        volume_down: 'VOLUME_DOWN',
+        brightness_up: 'BRIGHTNESS_UP',
+        brightness_down: 'BRIGHTNESS_DOWN',
+        next_tab: 'NEXT_TAB',
+        prev_tab: 'PREV_TAB',
+        close_tab: 'CLOSE_TAB',
+        create_folder: 'CREATE_FOLDER',
+      };
+      const mappedAction = predicted.authorized ? actionMap[predicted.intent] : undefined;
+
+      if (!mappedAction) {
         setActiveStage(4);
-        speakReply(parsed.reply);
-        toast.push('error', parsed.reply);
+        speakReply(predicted.reply);
+        toast.push('error', predicted.reply);
         return;
       }
-      await runValidatedAction(parsed.action, parsed.folderName, heard);
+      await runValidatedAction(mappedAction, predicted.folderName, heard);
     },
-    [runValidatedAction, toast],
+    [runValidatedAction, toast, user.role],
   );
 
   const voice = useVoice({ lang: speechLang, continuous: false, onFinalTranscript: handleTranscript });
