@@ -1,0 +1,388 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Mic, MicOff, Volume2, Volume1, Send, AlertTriangle, MonitorSpeaker,
+  Keyboard, CheckCircle2, Radio, Clock, XCircle, RefreshCw, VolumeX,
+} from 'lucide-react';
+import type { AppUser, CommandType, DeviceCommand } from '@/lib/types';
+import { timeAgo } from '@/lib/activity';
+import { speakReply, speechSupported, useVoice } from '@/lib/useVoice';
+import { parseCommand, phrasesForRole } from '@/lib/commands';
+import {
+  fetchDeviceCommands,
+  raiseEmergencyAlert,
+  reportIssue,
+  sendVolumeCommand,
+} from '@/lib/actions';
+import { SectionCard, EmptyState } from '@/components/Cards';
+import { StatusBadge } from '@/components/Badge';
+import type { ToastApi } from '@/lib/toast';
+
+export interface CommandRecord {
+  id: number;
+  heard: string;
+  label: string;
+  status: 'sent' | 'failed' | 'unknown';
+  detail: string;
+  time: string;
+}
+
+export const DEFAULT_DEVICE_ID = 'voxact-laptop-01';
+
+export function VoiceControlPanel({
+  user,
+  toast,
+  deviceId = DEFAULT_DEVICE_ID,
+  allowDeviceIdEdit = true,
+  showCommandLog = true,
+  onListeningChange,
+  onActionSuccess,
+}: {
+  user: AppUser;
+  toast: ToastApi;
+  deviceId?: string;
+  allowDeviceIdEdit?: boolean;
+  showCommandLog?: boolean;
+  onListeningChange?: (listening: boolean) => void;
+  onActionSuccess?: () => void;
+}) {
+  const [targetDeviceId, setTargetDeviceId] = useState(deviceId);
+  const [textCommand, setTextCommand] = useState('');
+  const [commandLog, setCommandLog] = useState<CommandRecord[]>([]);
+  const [deviceCommands, setDeviceCommands] = useState<DeviceCommand[]>([]);
+  const [loadingCommands, setLoadingCommands] = useState(false);
+  const [voiceFeedback, setVoiceFeedback] = useState(false);
+
+  const loadDeviceCommands = useCallback(async () => {
+    const cleanId = targetDeviceId.trim() || DEFAULT_DEVICE_ID;
+    setLoadingCommands(true);
+    try {
+      const list = await fetchDeviceCommands(cleanId, 8);
+      setDeviceCommands(list);
+    } catch {
+      // Edge function may not be deployed locally during offline dev; ignore silently on background poll.
+    } finally {
+      setLoadingCommands(false);
+    }
+  }, [targetDeviceId]);
+
+  useEffect(() => {
+    loadDeviceCommands();
+  }, [loadDeviceCommands]);
+
+  const hasActiveCommand = deviceCommands.some(
+    (c) => c.status === 'pending' || c.status === 'delivered',
+  );
+
+  useEffect(() => {
+    if (!hasActiveCommand) return;
+    const timer = window.setInterval(loadDeviceCommands, 3000);
+    return () => window.clearInterval(timer);
+  }, [hasActiveCommand, loadDeviceCommands]);
+
+  const executeIntent = useCallback(
+    async (heard: string) => {
+      const parsed = parseCommand(heard, user.role);
+      const record: CommandRecord = {
+        id: Date.now() + Math.random(),
+        heard,
+        label: parsed.label,
+        status: 'unknown',
+        detail: '',
+        time: new Date().toISOString(),
+      };
+      const cleanDeviceId = targetDeviceId.trim() || DEFAULT_DEVICE_ID;
+
+      try {
+        if (parsed.intent === 'help') {
+          await raiseEmergencyAlert(user, 'Voice command — current location', heard);
+          record.status = 'sent';
+          record.detail = 'Emergency alert raised';
+          toast.push('warning', parsed.reply);
+          onActionSuccess?.();
+        } else if (parsed.intent === 'machine_failure') {
+          await reportIssue(user, {
+            category: 'machine_failure',
+            domain: user.domain === 'construction' ? 'construction' : 'industry',
+            description: `Machine failure reported via voice: "${heard}"`,
+            severity: 'high',
+          });
+          record.status = 'sent';
+          record.detail = 'Issue report filed';
+          toast.push('success', parsed.reply);
+          onActionSuccess?.();
+        } else if (parsed.intent === 'construction_hazard') {
+          await reportIssue(user, {
+            category: 'safety_hazard',
+            domain: 'construction',
+            description: `Workplace hazard reported via voice: "${heard}"`,
+            severity: 'high',
+          });
+          record.status = 'sent';
+          record.detail = 'Issue report filed';
+          toast.push('success', parsed.reply);
+          onActionSuccess?.();
+        } else if (parsed.commandType) {
+          await sendVolumeCommand(user, parsed.commandType, cleanDeviceId);
+          record.status = 'sent';
+          record.detail = `Sent to ${cleanDeviceId}`;
+          toast.push('info', parsed.reply);
+          loadDeviceCommands();
+          onActionSuccess?.();
+        } else {
+          record.status = 'failed';
+          record.detail = 'Not an approved command';
+          toast.push('error', parsed.reply);
+        }
+
+        if (voiceFeedback) {
+          speakReply(parsed.reply);
+        }
+      } catch (err) {
+        record.status = 'failed';
+        record.detail = err instanceof Error ? err.message : 'Command failed';
+        toast.push('error', record.detail);
+      }
+      setCommandLog((prev) => [record, ...prev].slice(0, 20));
+    },
+    [loadDeviceCommands, onActionSuccess, targetDeviceId, toast, user, voiceFeedback],
+  );
+
+  const voice = useVoice({ onFinalTranscript: executeIntent });
+
+  useEffect(() => {
+    onListeningChange?.(voice.listening);
+  }, [onListeningChange, voice.listening]);
+
+  async function handleTextCommand(e: React.FormEvent) {
+    e.preventDefault();
+    const text = textCommand.trim();
+    if (!text) return;
+    setTextCommand('');
+    await executeIntent(text);
+  }
+
+  async function handleVolume(commandType: CommandType) {
+    const cleanDeviceId = targetDeviceId.trim() || DEFAULT_DEVICE_ID;
+    try {
+      await sendVolumeCommand(user, commandType, cleanDeviceId);
+      const label = commandType === 'VOLUME_UP' ? 'Volume up' : 'Volume down';
+      toast.push('info', `${label} command sent to ${cleanDeviceId}.`);
+      setCommandLog((prev) =>
+        [
+          {
+            id: Date.now() + Math.random(),
+            heard: label,
+            label,
+            status: 'sent' as const,
+            detail: `Sent to ${cleanDeviceId}`,
+            time: new Date().toISOString(),
+          },
+          ...prev,
+        ].slice(0, 20),
+      );
+      loadDeviceCommands();
+      onActionSuccess?.();
+    } catch (err) {
+      toast.push('error', err instanceof Error ? err.message : 'Could not send the command.');
+    }
+  }
+
+  const phrases = phrasesForRole(user.role);
+  const voiceAvailable = speechSupported();
+
+  return (
+    <div className="space-y-6">
+      <SectionCard
+        title="Voice Control"
+        icon={Mic}
+        action={
+          <button
+            type="button"
+            onClick={() => setVoiceFeedback((v) => !v)}
+            className="text-xs text-slate-400 hover:text-sky-300 flex items-center gap-1.5"
+            title="Toggle spoken confirmation replies"
+          >
+            {voiceFeedback ? <Volume2 size={14} className="text-sky-400" /> : <VolumeX size={14} />}
+            {voiceFeedback ? 'Voice reply on' : 'Voice reply muted'}
+          </button>
+        }
+      >
+        {!voiceAvailable && (
+          <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3.5 mb-4">
+            <AlertTriangle size={16} className="text-amber-400 mt-0.5 shrink-0" />
+            <p className="text-sm text-amber-200 leading-relaxed">
+              This browser does not support the Web Speech API. Use Chrome or Edge on desktop, or use
+              the text fallback below — every command works either way.
+            </p>
+          </div>
+        )}
+        <div className="flex flex-col items-center py-6">
+          <button
+            type="button"
+            onClick={voice.listening ? voice.stop : voice.start}
+            disabled={!voiceAvailable}
+            className={`w-28 h-28 rounded-full flex items-center justify-center transition-all duration-300 ${
+              voice.listening
+                ? 'bg-red-600 animate-pulse-ring'
+                : 'bg-sky-600 hover:bg-sky-500 hover:scale-105 disabled:opacity-40 disabled:hover:scale-100'
+            }`}
+            aria-label={voice.listening ? 'Stop listening' : 'Start listening'}
+          >
+            {voice.listening ? <MicOff size={36} className="text-white" /> : <Mic size={36} className="text-white" />}
+          </button>
+          <p className="mt-4 text-sm font-medium text-white">
+            {voice.listening ? 'Listening… speak a command' : 'Tap to start voice control'}
+          </p>
+          {voice.listening && voice.interim && (
+            <p className="mt-2 text-sm text-sky-300 italic animate-listening">“{voice.interim}”</p>
+          )}
+          {voice.error && <p className="mt-2 text-xs text-red-400 text-center max-w-md">{voice.error}</p>}
+        </div>
+        <div className="border-t border-navy-700/60 pt-4">
+          <p className="text-xs uppercase tracking-wider text-slate-500 font-medium mb-2">
+            Approved commands (click to run or speak)
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {phrases.map((phrase) => (
+              <button
+                key={phrase}
+                type="button"
+                onClick={() => executeIntent(phrase)}
+                className="text-xs bg-navy-800 hover:bg-navy-700 border border-navy-600 hover:border-sky-500/50 rounded-full px-3 py-1 text-slate-300 hover:text-white transition-colors"
+              >
+                “{phrase}”
+              </button>
+            ))}
+          </div>
+        </div>
+        <form onSubmit={handleTextCommand} className="mt-4 flex gap-2">
+          <input
+            className="input-field flex-1"
+            value={textCommand}
+            onChange={(e) => setTextCommand(e.target.value)}
+            placeholder={`Text fallback — type a command, e.g. "${phrases[0]}"`}
+          />
+          <button type="submit" className="btn-primary" disabled={!textCommand.trim()}>
+            <Send size={15} /> Run
+          </button>
+        </form>
+      </SectionCard>
+
+      {showCommandLog && (
+        <SectionCard title="Recognized Commands" icon={Keyboard}>
+          {commandLog.length === 0 ? (
+            <EmptyState icon={Mic} text="No commands yet — speak, click a phrase, or type one above." />
+          ) : (
+            <ul className="space-y-2.5">
+              {commandLog.map((c) => (
+                <li key={c.id} className="flex items-start gap-3 rounded-lg border border-navy-600 bg-navy-800/50 p-3">
+                  {c.status === 'sent' ? (
+                    <CheckCircle2 size={16} className="text-emerald-400 mt-0.5 shrink-0" />
+                  ) : c.status === 'failed' ? (
+                    <AlertTriangle size={16} className="text-red-400 mt-0.5 shrink-0" />
+                  ) : (
+                    <Radio size={16} className="text-slate-500 mt-0.5 shrink-0" />
+                  )}
+                  <div className="min-w-0">
+                    <p className="text-sm text-white truncate">“{c.heard}”</p>
+                    <p className="text-xs text-slate-500">
+                      {c.label}
+                      {c.detail && ` · ${c.detail}`}
+                    </p>
+                  </div>
+                  <span className="ml-auto text-xs text-slate-600 shrink-0">{timeAgo(c.time)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </SectionCard>
+      )}
+
+      <SectionCard
+        title="Windows Device Volume"
+        icon={MonitorSpeaker}
+        action={
+          <button
+            type="button"
+            onClick={loadDeviceCommands}
+            className="text-xs text-sky-400 hover:text-sky-300 flex items-center gap-1"
+          >
+            <RefreshCw size={12} className={loadingCommands ? 'animate-spin' : ''} /> Sync status
+          </button>
+        }
+      >
+        <p className="text-sm text-slate-400 mb-4">
+          Sends <code className="text-sky-300">VOLUME_UP</code> or{' '}
+          <code className="text-sky-300">VOLUME_DOWN</code> to your registered Windows device running{' '}
+          <code className="text-slate-300">python-agent/agent.py</code>. No other device commands are permitted.
+        </p>
+
+        {allowDeviceIdEdit && (
+          <div className="mb-4">
+            <label className="block text-xs font-medium text-slate-400 mb-1">Target Device ID</label>
+            <input
+              className="input-field max-w-xs"
+              value={targetDeviceId}
+              onChange={(e) => setTargetDeviceId(e.target.value)}
+              placeholder={DEFAULT_DEVICE_ID}
+            />
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 gap-3">
+          <button
+            type="button"
+            className="btn-secondary !py-4 flex-col gap-1.5"
+            onClick={() => handleVolume('VOLUME_UP')}
+          >
+            <Volume2 size={22} className="text-sky-400" /> Volume Up
+          </button>
+          <button
+            type="button"
+            className="btn-secondary !py-4 flex-col gap-1.5"
+            onClick={() => handleVolume('VOLUME_DOWN')}
+          >
+            <Volume1 size={22} className="text-sky-400" /> Volume Down
+          </button>
+        </div>
+        <p className="text-xs text-slate-500 mt-3 flex items-center gap-1.5">
+          <MonitorSpeaker size={12} /> Target device: {targetDeviceId.trim() || DEFAULT_DEVICE_ID} — commands expire after 2 minutes if not picked up.
+        </p>
+
+        {deviceCommands.length > 0 && (
+          <div className="mt-4 pt-4 border-t border-navy-700/60">
+            <p className="text-xs uppercase tracking-wider text-slate-500 font-medium mb-2.5">
+              Recent Device Queue
+            </p>
+            <ul className="space-y-2">
+              {deviceCommands.slice(0, 5).map((cmd) => (
+                <li
+                  key={cmd.id}
+                  className="flex items-center justify-between gap-3 rounded-lg border border-navy-700 bg-navy-800/40 px-3 py-2"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    {cmd.status === 'completed' ? (
+                      <CheckCircle2 size={14} className="text-emerald-400 shrink-0" />
+                    ) : cmd.status === 'failed' ? (
+                      <XCircle size={14} className="text-red-400 shrink-0" />
+                    ) : (
+                      <Clock size={14} className="text-amber-400 shrink-0" />
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium text-white">{cmd.command_type}</p>
+                      <p className="text-[11px] text-slate-500 truncate">
+                        {timeAgo(cmd.created_at)}
+                        {cmd.result_note ? ` · ${cmd.result_note}` : ''}
+                      </p>
+                    </div>
+                  </div>
+                  <StatusBadge status={cmd.status} />
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </SectionCard>
+    </div>
+  );
+}
