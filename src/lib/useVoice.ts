@@ -16,6 +16,7 @@ interface SpeechRecognitionLike {
   lang: string;
   continuous: boolean;
   interimResults: boolean;
+  maxAlternatives?: number;
   start(): void;
   stop(): void;
   abort?: () => void;
@@ -36,12 +37,19 @@ export function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
 
 export const speechSupported = () => getSpeechRecognitionCtor() !== null;
 
+let globalTtsVolume = 1;
+
+export function setAppSpeechVolume(volume01: number): void {
+  globalTtsVolume = Math.max(0, Math.min(1, volume01));
+}
+
 export function speakReply(text: string): void {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
   try {
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.rate = 1.02;
+    utterance.volume = globalTtsVolume;
     window.speechSynthesis.speak(utterance);
   } catch {
     // Ignore speech synthesis errors in restricted browser contexts.
@@ -60,6 +68,8 @@ export function useVoice({ lang = 'en-US', continuous = true, onFinalTranscript 
   const [error, setError] = useState<string | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const manualStopRef = useRef(false);
+  const latestInterimRef = useRef('');
+  const deliveredFinalRef = useRef(false);
   const finalRef = useRef(onFinalTranscript);
   finalRef.current = onFinalTranscript;
   const supported = speechSupported();
@@ -76,6 +86,12 @@ export function useVoice({ lang = 'en-US', continuous = true, onFinalTranscript 
       } catch {
         rec.abort?.();
       }
+    }
+    const fallbackInterim = latestInterimRef.current.trim();
+    if (!deliveredFinalRef.current && fallbackInterim) {
+      deliveredFinalRef.current = true;
+      latestInterimRef.current = '';
+      finalRef.current(fallbackInterim);
     }
     setListening(false);
     setInterim('');
@@ -99,10 +115,14 @@ export function useVoice({ lang = 'en-US', continuous = true, onFinalTranscript 
 
     setError(null);
     manualStopRef.current = false;
+    latestInterimRef.current = '';
+    deliveredFinalRef.current = false;
+
     const recognition = new Ctor();
     recognition.lang = lang;
     recognition.continuous = continuous;
     recognition.interimResults = true;
+    recognition.maxAlternatives = 1;
 
     recognition.onresult = (event) => {
       let interimText = '';
@@ -111,28 +131,39 @@ export function useVoice({ lang = 'en-US', continuous = true, onFinalTranscript 
         const transcript = result[0]?.transcript ?? '';
         if (result.isFinal) {
           const text = transcript.trim();
-          if (text) finalRef.current(text);
+          if (text) {
+            deliveredFinalRef.current = true;
+            latestInterimRef.current = '';
+            finalRef.current(text);
+          }
         } else {
           interimText += transcript;
         }
       }
-      setInterim(interimText.trim());
+      const cleanInterim = interimText.trim();
+      latestInterimRef.current = cleanInterim;
+      setInterim(cleanInterim);
     };
 
     recognition.onerror = (event) => {
-      if (event.error === 'no-speech' || event.error === 'aborted') return;
+      if (event.error === 'aborted') return;
+      if (event.error === 'no-speech') {
+        setError('No speech heard — verify your microphone is unmuted and selected in browser/OS settings, or type below.');
+        setListening(false);
+        return;
+      }
       if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-        setError('Microphone permission was denied. Allow mic access or use the text input below.');
+        setError('Microphone permission was denied. Click the lock/mic icon in the address bar to allow mic access.');
         setListening(false);
         return;
       }
       if (event.error === 'audio-capture') {
-        setError('No microphone was found. Connect a microphone or use the text input below.');
+        setError('No working microphone was detected. Connect a mic or use the text input below.');
         setListening(false);
         return;
       }
       if (event.error === 'network') {
-        setError('Voice recognition network error. Check your connection or use the text input below.');
+        setError('Browser speech service network error (Chrome/Edge speech requires internet). You can type commands below.');
         setListening(false);
         return;
       }
@@ -143,6 +174,12 @@ export function useVoice({ lang = 'en-US', continuous = true, onFinalTranscript 
     recognition.onend = () => {
       if (recognitionRef.current === recognition) {
         recognitionRef.current = null;
+      }
+      const leftover = latestInterimRef.current.trim();
+      if (!deliveredFinalRef.current && leftover) {
+        deliveredFinalRef.current = true;
+        latestInterimRef.current = '';
+        finalRef.current(leftover);
       }
       setListening(false);
       setInterim('');

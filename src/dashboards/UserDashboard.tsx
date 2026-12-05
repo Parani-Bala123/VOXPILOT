@@ -21,7 +21,7 @@ import type { AccessibilityAction } from '@/lib/commands';
 import { useLanguage } from '@/lib/languageStore';
 import {
   LocalAgentOfflineError,
-  executeLocalAccessibilityAction,
+  executeLocalOrMobileAction,
   playAlertChime,
   subscribeRemoteBridge,
 } from '@/lib/remoteBridge';
@@ -137,6 +137,21 @@ export function UserDashboard({ user, onSignOut }: { user: AppUser; onSignOut: (
     };
   }, [loadAll, notifications, toast, user.id]);
 
+  const handleNextTab = useCallback(() => {
+    const order: NavId[] = ['overview', 'tasks', 'voice', 'reports', 'accessibility'];
+    setActive((prev) => order[(order.indexOf(prev) + 1) % order.length]);
+  }, []);
+
+  const handlePrevTab = useCallback(() => {
+    const order: NavId[] = ['overview', 'tasks', 'voice', 'reports', 'accessibility'];
+    setActive((prev) => order[(order.indexOf(prev) - 1 + order.length) % order.length]);
+  }, []);
+
+  const handleCloseTab = useCallback(() => {
+    setReminderTask(null);
+    setActive('overview');
+  }, []);
+
   // Listen for cross-laptop Admin actions (browser tabs, brightness, volume, folder, or web reminders)
   useEffect(() => {
     return subscribeRemoteBridge({
@@ -154,7 +169,11 @@ export function UserDashboard({ user, onSignOut }: { user: AppUser; onSignOut: (
         }
 
         try {
-          const result = await executeLocalAccessibilityAction(payload.action, payload.folderName);
+          const result = await executeLocalOrMobileAction(payload.action, payload.folderName, {
+            onNextTab: handleNextTab,
+            onPrevTab: handlePrevTab,
+            onCloseTab: handleCloseTab,
+          });
           playAlertChime('action');
           toast.push('info', `${payload.adminName}: ${result.message}`);
         } catch (err) {
@@ -166,7 +185,7 @@ export function UserDashboard({ user, onSignOut }: { user: AppUser; onSignOut: (
         }
       },
     });
-  }, [notifications, toast]);
+  }, [handleCloseTab, handleNextTab, handlePrevTab, notifications, toast]);
 
   async function handleSos(e: React.FormEvent) {
     e.preventDefault();
@@ -276,7 +295,12 @@ export function UserDashboard({ user, onSignOut }: { user: AppUser; onSignOut: (
       if (!localAction) return;
 
       try {
-        const res = await executeLocalAccessibilityAction(localAction, prediction.folderName);
+        const res = await executeLocalOrMobileAction(localAction, prediction.folderName, {
+          onNextTab: handleNextTab,
+          onPrevTab: handlePrevTab,
+          onCloseTab: handleCloseTab,
+        });
+        playAlertChime('action');
         toast.push('success', res.message);
       } catch (err) {
         if (err instanceof LocalAgentOfflineError && (localAction === 'VOLUME_UP' || localAction === 'VOLUME_DOWN')) {
@@ -287,7 +311,7 @@ export function UserDashboard({ user, onSignOut }: { user: AppUser; onSignOut: (
         }
       }
     },
-    [loadAll, sosLocation, toast, user],
+    [handleCloseTab, handleNextTab, handlePrevTab, loadAll, sosLocation, toast, user],
   );
 
   const pendingCount = tasks.filter((t) => t.status !== 'completed').length;
@@ -485,6 +509,9 @@ export function UserDashboard({ user, onSignOut }: { user: AppUser; onSignOut: (
         toast={toast}
         onListeningChange={setVoiceListening}
         onActionSuccess={loadAll}
+        onNextTab={handleNextTab}
+        onPrevTab={handlePrevTab}
+        onCloseTab={handleCloseTab}
       />
     ),
     reports: (
@@ -569,6 +596,9 @@ export function UserDashboard({ user, onSignOut }: { user: AppUser; onSignOut: (
         user={user}
         toast={toast}
         onListeningChange={setVoiceListening}
+        onNextTab={handleNextTab}
+        onPrevTab={handlePrevTab}
+        onCloseTab={handleCloseTab}
       />
     ),
   };

@@ -1,13 +1,13 @@
 export type AppLanguage = 'en' | 'tanglish' | 'ta';
 
 export const LANGUAGE_OPTIONS: { id: AppLanguage; label: string; speechLang: string }[] = [
-  { id: 'en', label: 'English', speechLang: 'en-IN' },
+  { id: 'en', label: 'English', speechLang: 'en-US' },
   { id: 'tanglish', label: 'Tanglish', speechLang: 'en-IN' },
   { id: 'ta', label: 'தமிழ்', speechLang: 'ta-IN' },
 ];
 
 export function speechLocaleForLanguage(lang: AppLanguage): string {
-  return LANGUAGE_OPTIONS.find((l) => l.id === lang)?.speechLang ?? 'en-IN';
+  return LANGUAGE_OPTIONS.find((l) => l.id === lang)?.speechLang ?? 'en-US';
 }
 
 export const UI_COPY: Record<

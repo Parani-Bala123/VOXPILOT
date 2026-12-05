@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Bot, Mic, MicOff, Send, ShieldCheck, ShieldAlert, Sparkles, Loader2 } from 'lucide-react';
 import type { AppUser, Role } from '@/lib/types';
 import { predictWithJarvisAI, type JarvisPrediction } from '@/lib/aiPredictor';
@@ -87,13 +87,15 @@ export function JarvisAssistantCard({
     onFinalTranscript: handleUtterance,
   });
 
+  useEffect(() => {
+    onListeningChange?.(voice.listening);
+  }, [onListeningChange, voice.listening]);
+
   const toggleVoice = () => {
     if (voice.listening) {
       voice.stop();
-      onListeningChange?.(false);
     } else {
       voice.start();
-      onListeningChange?.(true);
     }
   };
 

@@ -565,6 +565,15 @@ export function ParentDashboard({ user, onSignOut }: { user: AppUser; onSignOut:
         user={user}
         toast={toast}
         onListeningChange={setVoiceListening}
+        onNextTab={() => {
+          const order: NavId[] = ['overview', 'requests', 'device', 'accessibility'];
+          setActive((prev) => order[(order.indexOf(prev) + 1) % order.length]);
+        }}
+        onPrevTab={() => {
+          const order: NavId[] = ['overview', 'requests', 'device', 'accessibility'];
+          setActive((prev) => order[(order.indexOf(prev) - 1 + order.length) % order.length]);
+        }}
+        onCloseTab={() => setActive('overview')}
       />
     ),
   };

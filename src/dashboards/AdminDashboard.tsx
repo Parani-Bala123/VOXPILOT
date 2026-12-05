@@ -770,6 +770,15 @@ export function AdminDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
         user={user}
         toast={toast}
         onListeningChange={setVoiceListening}
+        onNextTab={() => {
+          const order: NavId[] = ['overview', 'tasks', 'alerts', 'reports', 'activity', 'accessibility', 'workflow'];
+          setActive((prev) => order[(order.indexOf(prev) + 1) % order.length]);
+        }}
+        onPrevTab={() => {
+          const order: NavId[] = ['overview', 'tasks', 'alerts', 'reports', 'activity', 'accessibility', 'workflow'];
+          setActive((prev) => order[(order.indexOf(prev) - 1 + order.length) % order.length]);
+        }}
+        onCloseTab={() => setActive('overview')}
       />
     ),
     workflow: <WorkflowOverview />,

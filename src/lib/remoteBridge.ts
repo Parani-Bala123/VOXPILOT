@@ -1,5 +1,11 @@
 import { isSupabaseConfigured, supabase } from './supabase';
 import type { AccessibilityAction, ParentalRemoteAction } from './commands';
+import {
+  applyMobileWebAction,
+  getMobileWebState,
+  isMobileDevice,
+  type MobileActionCallbacks,
+} from './mobileWebFallback';
 
 const BRIDGE_CHANNEL = 'voxact-remote-bridge';
 const LOCAL_AGENT_URL = 'http://127.0.0.1:8765';
@@ -70,6 +76,8 @@ export function regenerateChildSecurityCode(childId: string): string {
 
 export function playAlertChime(kind: 'emergency' | 'task' | 'action' = 'task'): void {
   if (typeof window === 'undefined') return;
+  const volScale = Math.max(0, Math.min(1, getMobileWebState().volume / 100));
+  if (volScale <= 0) return;
   try {
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
@@ -86,7 +94,7 @@ export function playAlertChime(kind: 'emergency' | 'task' | 'action' = 'task'): 
       const gain = ctx.createGain();
       osc.type = kind === 'emergency' ? 'triangle' : 'sine';
       osc.frequency.setValueAtTime(freq, ctx.currentTime + idx * 0.12);
-      gain.gain.setValueAtTime(0.08, ctx.currentTime + idx * 0.12);
+      gain.gain.setValueAtTime(0.08 * volScale, ctx.currentTime + idx * 0.12);
       gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + idx * 0.12 + 0.11);
       osc.connect(gain);
       gain.connect(ctx.destination);
@@ -300,4 +308,27 @@ export async function executeLocalAccessibilityAction(
     volumePercent: typeof body?.volume_percent === 'number' ? body.volume_percent : undefined,
     brightnessPercent: typeof body?.brightness_percent === 'number' ? body.brightness_percent : undefined,
   };
+}
+
+export async function executeLocalOrMobileAction(
+  action: AccessibilityAction,
+  folderName?: string,
+  callbacks?: MobileActionCallbacks,
+): Promise<{
+  ok: boolean;
+  message: string;
+  volumePercent?: number;
+  brightnessPercent?: number;
+  mode: 'local-agent' | 'mobile-web';
+}> {
+  try {
+    const res = await executeLocalAccessibilityAction(action, folderName);
+    return { ...res, mode: 'local-agent' };
+  } catch (err) {
+    if (err instanceof LocalAgentOfflineError && isMobileDevice()) {
+      const mobileRes = applyMobileWebAction(action, folderName, callbacks);
+      return { ...mobileRes, mode: 'mobile-web' };
+    }
+    throw err;
+  }
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   Accessibility, ArrowLeft, ArrowRight, CheckCircle2, FolderPlus, Mic, MicOff,
   RefreshCw, Send, ShieldCheck, Volume1, Volume2, XSquare, AlertTriangle, Cpu,
@@ -12,10 +12,11 @@ import { useLanguage } from '@/lib/languageStore';
 import {
   LocalAgentOfflineError,
   checkLocalAccessibilityAgent,
-  executeLocalAccessibilityAction,
+  executeLocalOrMobileAction,
   playAlertChime,
 } from '@/lib/remoteBridge';
 import type { LocalAgentStatus } from '@/lib/remoteBridge';
+import { isMobileDevice, useMobileWebState } from '@/lib/mobileWebFallback';
 import { speakReply, speechSupported, useVoice } from '@/lib/useVoice';
 import { SectionCard } from '@/components/Cards';
 import type { ToastApi } from '@/lib/toast';
@@ -34,12 +35,20 @@ export function AccessibilityControlPanel({
   user,
   toast,
   onListeningChange,
+  onNextTab,
+  onPrevTab,
+  onCloseTab,
 }: {
   user: AppUser;
   toast: ToastApi;
   onListeningChange?: (listening: boolean) => void;
+  onNextTab?: () => void;
+  onPrevTab?: () => void;
+  onCloseTab?: () => void;
 }) {
   const { speechLang, copy } = useLanguage();
+  const mobile = isMobileDevice();
+  const mobileState = useMobileWebState();
   const [agentStatus, setAgentStatus] = useState<LocalAgentStatus>({ online: false });
   const [checking, setChecking] = useState(false);
   const [activeStage, setActiveStage] = useState<number>(-1);
@@ -47,8 +56,6 @@ export function AccessibilityControlPanel({
   const [nluBadge, setNluBadge] = useState<string | null>(null);
   const [textInput, setTextInput] = useState('');
   const [folderName, setFolderName] = useState('VOXACT_Notes');
-  const [vadLevel, setVadLevel] = useState(0);
-  const vadCleanupRef = useRef<(() => void) | null>(null);
 
   const refreshAgent = useCallback(async () => {
     setChecking(true);
@@ -61,47 +68,6 @@ export function AccessibilityControlPanel({
     refreshAgent();
   }, [refreshAgent]);
 
-  const stopVadMeter = useCallback(() => {
-    vadCleanupRef.current?.();
-    vadCleanupRef.current = null;
-    setVadLevel(0);
-  }, []);
-
-  const startVadMeter = useCallback(async () => {
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) return;
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtx) {
-        stream.getTracks().forEach((t) => t.stop());
-        return;
-      }
-      const ctx = new AudioCtx();
-      const source = ctx.createMediaStreamSource(stream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 256;
-      source.connect(analyser);
-      const data = new Uint8Array(analyser.frequencyBinCount);
-      let raf = 0;
-
-      const tick = () => {
-        analyser.getByteFrequencyData(data);
-        const avg = data.reduce((sum, v) => sum + v, 0) / data.length;
-        setVadLevel(Math.min(100, Math.round((avg / 90) * 100)));
-        raf = window.requestAnimationFrame(tick);
-      };
-      tick();
-
-      vadCleanupRef.current = () => {
-        window.cancelAnimationFrame(raf);
-        stream.getTracks().forEach((t) => t.stop());
-        ctx.close().catch(() => {});
-      };
-    } catch {
-      // Ignore if AudioContext unavailable
-    }
-  }, []);
-
   const runValidatedAction = useCallback(
     async (action: AccessibilityAction, customFolderName?: string, heardText?: string) => {
       setActiveStage(4);
@@ -109,7 +75,11 @@ export function AccessibilityControlPanel({
       setActiveStage(5);
 
       try {
-        const result = await executeLocalAccessibilityAction(action, folderArg);
+        const result = await executeLocalOrMobileAction(action, folderArg, {
+          onNextTab,
+          onPrevTab,
+          onCloseTab,
+        });
         setActiveStage(6);
         setLastPipelineNote(result.message);
         playAlertChime('action');
@@ -130,7 +100,7 @@ export function AccessibilityControlPanel({
         refreshAgent();
       }
     },
-    [folderName, refreshAgent, toast, user.name],
+    [folderName, onCloseTab, onNextTab, onPrevTab, refreshAgent, toast, user.name],
   );
 
   const handleTranscript = useCallback(
@@ -173,13 +143,8 @@ export function AccessibilityControlPanel({
     onListeningChange?.(voice.listening);
     if (voice.listening) {
       setActiveStage(1);
-      startVadMeter();
-    } else {
-      stopVadMeter();
     }
-  }, [onListeningChange, startVadMeter, stopVadMeter, voice.listening]);
-
-  useEffect(() => () => stopVadMeter(), [stopVadMeter]);
+  }, [onListeningChange, voice.listening]);
 
   async function handleTextSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -207,13 +172,13 @@ export function AccessibilityControlPanel({
       >
         <div
           className={`mb-4 rounded-xl border p-3.5 flex flex-wrap items-center justify-between gap-3 ${
-            agentStatus.online
+            agentStatus.online || mobile
               ? 'border-emerald-500/40 bg-emerald-500/10'
               : 'border-amber-500/40 bg-amber-500/10'
           }`}
         >
           <div className="flex items-start gap-2.5">
-            {agentStatus.online ? (
+            {agentStatus.online || mobile ? (
               <CheckCircle2 size={17} className="text-emerald-400 mt-0.5 shrink-0" />
             ) : (
               <AlertTriangle size={17} className="text-amber-400 mt-0.5 shrink-0" />
@@ -222,12 +187,16 @@ export function AccessibilityControlPanel({
               <p className="font-semibold text-white">
                 {agentStatus.online
                   ? `Windows Local Assistant Active${typeof agentStatus.volumePercent === 'number' ? ` · Volume: ${agentStatus.volumePercent}%` : ''}${typeof agentStatus.brightnessPercent === 'number' ? ` · Brightness: ${agentStatus.brightnessPercent}%` : ''}`
-                  : 'Local Windows Assistant not detected on port 8765'}
+                  : mobile
+                    ? `Mobile Web Mode Active · App Volume: ${mobileState.volume}% · Screen Brightness: ${mobileState.brightness}%`
+                    : 'Local Windows Assistant not detected on port 8765'}
               </p>
               <p className="text-slate-300 mt-0.5">
                 {agentStatus.online
                   ? `Folder sandbox: ${agentStatus.sandboxRoot ?? 'Desktop/VOXACT_Folders'}`
-                  : 'Run "python python-agent\\local_assistant.py" on your laptop for volume, brightness, browser tabs, and folder creation.'}
+                  : mobile
+                    ? `Controls in-app screen brightness, voice/alert audio gain, VOXPILOT tab switching${mobileState.folders.length ? `, and saved folders (${mobileState.folders.slice(-3).join(', ')})` : ''}. Mobile browsers sandbox OS hardware volume and external Chrome/Safari tabs.`
+                    : 'Run "python python-agent\\local_assistant.py" on your laptop for volume, brightness, browser tabs, and folder creation.'}
               </p>
             </div>
           </div>
@@ -290,10 +259,7 @@ export function AccessibilityControlPanel({
           {voice.listening && (
             <div className="mt-2 w-60">
               <div className="h-2 rounded-full bg-slate-900 overflow-hidden">
-                <div
-                  className="h-full bg-gradient-to-r from-emerald-400 to-cyan-400 transition-all duration-100"
-                  style={{ width: `${Math.max(10, vadLevel)}%` }}
-                />
+                <div className="h-full w-3/4 bg-gradient-to-r from-emerald-400 via-cyan-400 to-indigo-400 animate-pulse" />
               </div>
               {voice.interim && (
                 <p className="mt-1.5 text-xs text-cyan-300 text-center italic">“{voice.interim}”</p>

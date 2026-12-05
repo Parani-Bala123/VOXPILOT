@@ -12,7 +12,7 @@ import type { AccessibilityAction } from '@/lib/commands';
 import { useLanguage } from '@/lib/languageStore';
 import {
   LocalAgentOfflineError,
-  executeLocalAccessibilityAction,
+  executeLocalOrMobileAction,
   getOrCreateChildSecurityCode,
   playAlertChime,
   regenerateChildSecurityCode,
@@ -114,6 +114,25 @@ export function ChildDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
     };
   }, [loadAll, notifications, toast, user.id]);
 
+  const handleNextTab = useCallback(() => {
+    const order: NavId[] = ['overview', 'activities', 'requests', 'accessibility'];
+    setActive((prev) => order[(order.indexOf(prev) + 1) % order.length]);
+  }, []);
+
+  const handlePrevTab = useCallback(() => {
+    const order: NavId[] = ['overview', 'activities', 'requests', 'accessibility'];
+    setActive((prev) => order[(order.indexOf(prev) - 1 + order.length) % order.length]);
+  }, []);
+
+  const handleCloseTab = useCallback(() => {
+    setGameOpen(false);
+    if (gamePopupRef.current && !gamePopupRef.current.closed) {
+      gamePopupRef.current.close();
+    }
+    gamePopupRef.current = null;
+    setActive('overview');
+  }, []);
+
   // Listen for Parent security-code verification & execute real OS/browser partner controls
   useEffect(() => {
     return subscribeRemoteBridge({
@@ -147,9 +166,13 @@ export function ChildDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
           return;
         }
 
-        // Real Windows browser tab, brightness, volume, and folder actions via local_assistant.py
+        // Real Windows browser tab, brightness, volume, and folder actions via local_assistant.py or mobile web fallback
         try {
-          const result = await executeLocalAccessibilityAction(payload.action, payload.folderName);
+          const result = await executeLocalOrMobileAction(payload.action, payload.folderName, {
+            onNextTab: handleNextTab,
+            onPrevTab: handlePrevTab,
+            onCloseTab: handleCloseTab,
+          });
           const notice = `${payload.parentName}: ${result.message}`;
           setLastParentNotice(notice);
           playAlertChime('action');
@@ -163,7 +186,7 @@ export function ChildDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
         }
       },
     });
-  }, [notifications, securityCode, toast, user.id, user.name]);
+  }, [handleCloseTab, handleNextTab, handlePrevTab, notifications, securityCode, toast, user.id, user.name]);
 
   function openDemoGameTab() {
     const popup = window.open('', 'voxact-child-game', 'width=460,height=420');
@@ -242,7 +265,12 @@ export function ChildDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
       const act = actionMap[prediction.intent];
       if (!act) return;
       try {
-        const res = await executeLocalAccessibilityAction(act, prediction.folderName);
+        const res = await executeLocalOrMobileAction(act, prediction.folderName, {
+          onNextTab: handleNextTab,
+          onPrevTab: handlePrevTab,
+          onCloseTab: handleCloseTab,
+        });
+        playAlertChime('action');
         toast.push('success', res.message);
       } catch (err) {
         if (err instanceof LocalAgentOfflineError && (act === 'VOLUME_UP' || act === 'VOLUME_DOWN')) {
@@ -253,7 +281,7 @@ export function ChildDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
         }
       }
     },
-    [toast, user, volumeEnabledByParent],
+    [handleCloseTab, handleNextTab, handlePrevTab, toast, user, volumeEnabledByParent],
   );
 
   const navItems: NavItem<NavId>[] = useMemo(
@@ -480,6 +508,9 @@ export function ChildDashboard({ user, onSignOut }: { user: AppUser; onSignOut: 
         user={user}
         toast={toast}
         onListeningChange={setVoiceListening}
+        onNextTab={handleNextTab}
+        onPrevTab={handlePrevTab}
+        onCloseTab={handleCloseTab}
       />
     ),
   };

@@ -9,7 +9,8 @@ import { speakReply, speechSupported, useVoice } from '@/lib/useVoice';
 import { phrasesForRole } from '@/lib/commands';
 import { predictWithJarvisAI } from '@/lib/aiPredictor';
 import type { AccessibilityAction } from '@/lib/commands';
-import { executeLocalAccessibilityAction } from '@/lib/remoteBridge';
+import { executeLocalOrMobileAction } from '@/lib/remoteBridge';
+import { applyMobileWebAction, isMobileDevice } from '@/lib/mobileWebFallback';
 import { useLanguage } from '@/lib/languageStore';
 import {
   fetchDeviceCommands,
@@ -40,6 +41,9 @@ export function VoiceControlPanel({
   showCommandLog = true,
   onListeningChange,
   onActionSuccess,
+  onNextTab,
+  onPrevTab,
+  onCloseTab,
 }: {
   user: AppUser;
   toast: ToastApi;
@@ -48,6 +52,9 @@ export function VoiceControlPanel({
   showCommandLog?: boolean;
   onListeningChange?: (listening: boolean) => void;
   onActionSuccess?: () => void;
+  onNextTab?: () => void;
+  onPrevTab?: () => void;
+  onCloseTab?: () => void;
 }) {
   const { speechLang, copy } = useLanguage();
   const [targetDeviceId, setTargetDeviceId] = useState(deviceId);
@@ -141,8 +148,13 @@ export function VoiceControlPanel({
         } else if (predicted.intent === 'volume_up' || predicted.intent === 'volume_down') {
           const cmdType: CommandType = predicted.intent === 'volume_up' ? 'VOLUME_UP' : 'VOLUME_DOWN';
           await sendVolumeCommand(user, cmdType, cleanDeviceId);
+          if (isMobileDevice()) {
+            const mobileRes = applyMobileWebAction(cmdType);
+            record.detail = `${mobileRes.message} · Sent to ${cleanDeviceId}`;
+          } else {
+            record.detail = `Sent to ${cleanDeviceId}`;
+          }
           record.status = 'sent';
-          record.detail = `Sent to ${cleanDeviceId}`;
           toast.push('info', predicted.reply);
           loadDeviceCommands();
           onActionSuccess?.();
@@ -157,7 +169,11 @@ export function VoiceControlPanel({
           };
           const localAction = localMap[predicted.intent];
           if (localAction) {
-            const res = await executeLocalAccessibilityAction(localAction, predicted.folderName);
+            const res = await executeLocalOrMobileAction(localAction, predicted.folderName, {
+              onNextTab,
+              onPrevTab,
+              onCloseTab,
+            });
             record.status = 'sent';
             record.detail = res.message;
             toast.push('success', res.message);
@@ -178,7 +194,7 @@ export function VoiceControlPanel({
       }
       setCommandLog((prev) => [record, ...prev].slice(0, 20));
     },
-    [loadDeviceCommands, onActionSuccess, targetDeviceId, toast, user, voiceFeedback],
+    [loadDeviceCommands, onActionSuccess, onCloseTab, onNextTab, onPrevTab, targetDeviceId, toast, user, voiceFeedback],
   );
 
   const voice = useVoice({ lang: speechLang, onFinalTranscript: executeIntent });
