@@ -34,7 +34,7 @@ const STACK = [
 export function WorkflowOverview() {
   return (
     <div className="space-y-6">
-      <SectionCard title="VOXACT Multi-Domain Workflow" icon={Layers}>
+      <SectionCard title="VOX PILOT Multi-Domain Workflow" icon={Layers}>
         <div className="grid sm:grid-cols-2 gap-3">
           {DOMAINS.map((d) => (
             <div key={d.name} className="rounded-xl border border-navy-600 bg-navy-800/50 p-4">

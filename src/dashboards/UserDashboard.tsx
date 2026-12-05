@@ -323,7 +323,7 @@ export function UserDashboard({ user, onSignOut }: { user: AppUser; onSignOut: (
         <JarvisAssistantCard
           user={user}
           toast={toast}
-          title="VOXACT Jarvis — Field & Bedside AI"
+          title="VOX PILOT — Field & Bedside Voice AI"
           subtitle="Speak naturally in English, Tamil, or Tanglish for water, SOS, machine/hazard reports, or controlling your laptop."
           placeholder='e.g. "I am thirsty, bring water", "It is too dark", "Machine odanjuduchu", "Next browser tab"'
           examples={['Need water please', 'Too dark, increase brightness', 'Machine broken in line 2', 'Create folder Field_Logs']}

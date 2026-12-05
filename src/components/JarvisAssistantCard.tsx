@@ -32,7 +32,7 @@ const ROLE_ORB_STYLES: Record<Role, { ring: string; badge: string; border: strin
 export function JarvisAssistantCard({
   user,
   toast,
-  title = 'VOXACT Jarvis AI Assistant',
+  title = 'VOX PILOT Voice AI Assistant',
   subtitle = 'Speak naturally in English, Tamil, or Tanglish — AI predicts your intent and executes authorized actions.',
   placeholder = 'Ask Jarvis naturally — e.g. "It is too dark", "Thanni venum", "Close game", "Next browser tab"',
   examples = [],

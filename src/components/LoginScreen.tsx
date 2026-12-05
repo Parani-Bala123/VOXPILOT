@@ -70,7 +70,13 @@ const CAPABILITIES = [
   'Parental Security Code',
 ];
 
-export function LoginScreen({ onSignedIn }: { onSignedIn: (user: AppUser) => void }) {
+export function LoginScreen({
+  onSignedIn,
+  onBackToHome,
+}: {
+  onSignedIn: (user: AppUser) => void;
+  onBackToHome?: () => void;
+}) {
   const [loadingEmail, setLoadingEmail] = useState<string | null>(null);
   const { toasts, toast } = useToasts();
   const { language, setLanguage, copy } = useLanguage();
@@ -115,7 +121,16 @@ export function LoginScreen({ onSignedIn }: { onSignedIn: (user: AppUser) => voi
 
       <div className="w-full max-w-4xl relative z-10">
         {/* Top language selector bar */}
-        <div className="flex justify-center mb-6 animate-fade-up">
+        <div className="flex flex-wrap items-center justify-center gap-3 mb-6 animate-fade-up">
+          {onBackToHome && (
+            <button
+              type="button"
+              onClick={onBackToHome}
+              className="inline-flex items-center gap-1.5 rounded-full bg-slate-900/80 border border-white/10 px-3.5 py-1.5 text-xs font-medium text-cyan-300 hover:text-white hover:border-cyan-400/40 transition-all"
+            >
+              ← Back to Home
+            </button>
+          )}
           <div className="inline-flex items-center gap-1.5 rounded-full bg-slate-900/80 border border-white/10 p-1 backdrop-blur-xl">
             <Globe2 size={14} className="text-cyan-400 ml-2.5 mr-1" />
             {LANGUAGE_OPTIONS.map((opt) => (
@@ -142,7 +157,7 @@ export function LoginScreen({ onSignedIn }: { onSignedIn: (user: AppUser) => voi
               <Radio size={22} />
             </span>
             <span className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-white">
-              VOX<span className="bg-gradient-to-r from-cyan-400 to-indigo-400 bg-clip-text text-transparent">ACT</span>
+              VOX <span className="bg-gradient-to-r from-cyan-400 to-amber-300 bg-clip-text text-transparent">PILOT</span>
             </span>
             <span className="hidden sm:inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-400/25">
               <Sparkles size={11} /> Neural Studio
